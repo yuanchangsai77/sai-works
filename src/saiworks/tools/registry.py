@@ -91,6 +91,24 @@ class ToolRegistry:
             getattr(self._tools.get(action.name), 'uses_persistent_shell', False)
         )
 
+    def rule_context_action(self, action: ToolAction, *, cwd: str, allowed_roots: list[str]) -> ToolAction:
+        """Describe the known shell directory for rule discovery without execution."""
+        tool = self._tools.get(action.name)
+        context = self._context(cwd, allowed_roots)
+        describe = getattr(tool, 'rule_context_action', None)
+        if callable(describe):
+            prepared = describe(action, context)
+            if isinstance(prepared, ToolResult):
+                return action
+            action = prepared
+        if not getattr(tool, 'uses_persistent_shell', False):
+            return action
+        from .builtins.shell_exec import working_directory
+        resolved = working_directory(action, context)
+        if isinstance(resolved, ToolResult):
+            return action
+        return ToolAction(action.name, {**action.arguments, 'cwd': str(resolved.path)})
+
     def acknowledge_runtime_state(self) -> None:
         with self._state_lock:
             self._state.pop('shell_state_lost', None)

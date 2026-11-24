@@ -88,6 +88,7 @@ class ModelTurn:
                     if not getattr(engine.model, "tracks_model_requests", False):
                         self.before_request()
                     self.session.available_tools = deepcopy(turn_tools)
+                    self.session.model_project_rules = deepcopy(self.session.project_rules)
                     try:
                         reply = engine.model.respond(self.session)
                     finally:

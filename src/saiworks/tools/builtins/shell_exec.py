@@ -13,7 +13,7 @@ from pathlib import Path
 from ...types import ToolAction, ToolResult
 from ..base import SimpleTool, ToolContext
 from ..process_lifecycle import OwnedProcess, supports_process_groups
-from ..shared import clip, format_process_output, path_error, resolve_workspace_path, retarget, schema
+from ..shared import ResolvedPath, clip, format_process_output, path_error, resolve_workspace_path, retarget, schema
 from ..summary import process_result_summary
 
 MAX_MARKER_TRAILER_BYTES = 8_192
@@ -45,7 +45,8 @@ def tool() -> SimpleTool:
     )
 
 
-def run(action: ToolAction, context: ToolContext) -> ToolResult:
+def working_directory(action: ToolAction, context: ToolContext) -> ResolvedPath | ToolResult:
+    """Resolve the execution directory without creating or running a shell."""
     existing = context.state.get("shell_session")
     reusable = (isinstance(existing, ShellSession) and not existing.closed
                 and not existing._process_owner.leader_exited() and existing.context.cwd == context.cwd)
@@ -54,10 +55,18 @@ def run(action: ToolAction, context: ToolContext) -> ToolResult:
     cwd = resolve_workspace_path(context, action.arguments.get("cwd", default_cwd))
     if isinstance(cwd, ToolResult):
         return retarget(cwd, action.name)
+    if reusable and "cwd" not in action.arguments:
+        return resolve_workspace_path(context, existing.cwd)
+    return cwd
+
+
+def run(action: ToolAction, context: ToolContext) -> ToolResult:
+    cwd = working_directory(action, context)
+    if isinstance(cwd, ToolResult):
+        return retarget(cwd, action.name)
     if error := path_error(action, cwd, "directory"):
         return error
-    cd_base = existing.cwd if reusable and "cwd" not in action.arguments else cwd.path
-    if error := _shell_cd_error(action, context, cd_base):
+    if error := _shell_cd_error(action, context, cwd.path):
         return error
     if context.effect_tracker is not None:
         context.effect_tracker.begin()

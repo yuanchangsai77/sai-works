@@ -267,11 +267,14 @@ class ExecutionEngine:
         if isinstance(runtime_model, str) and runtime_model:
             request.metadata.setdefault("runtime_model", runtime_model)
         session_key = self._session_key(request)
+        continuation = self._execution_context.continuation
+        capability_ids = list(request.metadata.get("active_capability_ids", []))
+        if continuation is not None:
+            capability_ids.extend(continuation.get('unrestored_capability_ids', []))
         self.prepare_session_state(
             session_key,
-            request.metadata.get("active_capability_ids", []),
+            dict.fromkeys(capability_ids),
         )
-        continuation = self._execution_context.continuation
         if continuation is not None and self.capability_warehouse is not None:
             for identity, scope in continuation.get('capability_scopes', {}).items():
                 self.capability_warehouse.activate([identity], scope=scope, reason='resume saved activation')
@@ -361,6 +364,7 @@ class ExecutionEngine:
             non_retryable_error_codes=frozenset(self.non_retryable_error_codes),
             non_resource_control_tools=frozenset(self.non_resource_control_tools),
             max_duplicate_skips=self.max_duplicate_skips,
+            context_loaders=tuple(self.context_loaders),
         )
 
         def process_actions(reply, actions, previous_results=()):
@@ -379,6 +383,7 @@ class ExecutionEngine:
                 )
                 if self.capability_warehouse is not None:
                     waiting.continuation['capability_scopes'] = self.capability_warehouse.activation_scopes()
+                    waiting.continuation['unrestored_capability_ids'] = self.capability_warehouse.unrestored_capability_ids()
                 capture_tools = getattr(self.tools, 'capture_runtime_state', None)
                 if callable(capture_tools):
                     waiting.continuation['tool_state'] = capture_tools()

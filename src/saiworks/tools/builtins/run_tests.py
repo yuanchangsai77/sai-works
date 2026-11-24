@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from ...project import ProjectCommandResolver, ProjectDetector
@@ -9,6 +10,15 @@ from ..base import SimpleTool, ToolContext
 from ..shared import path_error, resolve_workspace_path, retarget, schema
 from ..summary import run_tests_summary
 from .shell_exec import run as run_shell
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTests:
+    action: ToolAction
+    command: str
+    command_source: str
+    environment_source: str
+    project_root: str
 
 
 def tool(
@@ -46,17 +56,20 @@ def tool(
             project_detector=detector,
             command_resolver=resolver,
         ),
+        rule_context_action=lambda action, context: context_action(
+            action, context, project_detector=detector, command_resolver=resolver,
+        ),
         summarizer=run_tests_summary,
     )
 
 
-def run(
+def prepare(
     action: ToolAction,
     context: ToolContext,
     *,
     project_detector: ProjectDetector | None = None,
     command_resolver: ProjectCommandResolver | None = None,
-) -> ToolResult:
+) -> PreparedTests | ToolResult:
     project_detector = project_detector or ProjectDetector()
     command_resolver = command_resolver or ProjectCommandResolver()
     initial_arguments = dict(action.arguments)
@@ -130,14 +143,35 @@ def run(
         environment_source = resolved.environment_source
         project_root = resolved.project_root
 
+    return PreparedTests(effective_action, command, command_source, environment_source, project_root)
+
+
+def context_action(
+    action: ToolAction, context: ToolContext, *,
+    project_detector: ProjectDetector | None = None,
+    command_resolver: ProjectCommandResolver | None = None,
+) -> ToolAction | ToolResult:
+    prepared = prepare(action, context, project_detector=project_detector, command_resolver=command_resolver)
+    return prepared if isinstance(prepared, ToolResult) else prepared.action
+
+
+def run(
+    action: ToolAction, context: ToolContext, *,
+    project_detector: ProjectDetector | None = None,
+    command_resolver: ProjectCommandResolver | None = None,
+) -> ToolResult:
+    prepared = prepare(action, context, project_detector=project_detector, command_resolver=command_resolver)
+    if isinstance(prepared, ToolResult):
+        return prepared
+    effective_action = prepared.action
     started = time.monotonic()
     result = run_shell(effective_action, context)
     result.name = action.name
     result.metadata["duration_seconds"] = round(time.monotonic() - started, 3)
-    result.metadata["command"] = command
-    result.metadata["command_source"] = command_source
-    result.metadata["environment_source"] = environment_source
-    result.metadata["project_root"] = project_root
+    result.metadata["command"] = prepared.command
+    result.metadata["command_source"] = prepared.command_source
+    result.metadata["environment_source"] = prepared.environment_source
+    result.metadata["project_root"] = prepared.project_root
     result.metadata["timeout_seconds"] = float(
         effective_action.arguments.get("timeout", 120)
     )

@@ -85,6 +85,8 @@ class SimpleTool:
     parallel_read: bool = False
     # Internal execution dependency; not part of the model's tool schema.
     uses_persistent_shell: bool = False
+    # Internal, side-effect-free preparation for directory rule discovery.
+    rule_context_action: Callable[[ToolAction, ToolContext], ToolAction | ToolResult] | None = None
 
     def run(self, action: ToolAction, context: ToolContext) -> ToolResult:
         return self.handler(action, context)

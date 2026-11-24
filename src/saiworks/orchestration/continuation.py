@@ -29,7 +29,7 @@ class WaitRequested(BaseException):
 
 def capture(session, state, permissions, reply, remaining, results, capability_ids):
     simple = ("history", "model_history", "capability_catalog", "external_tool_statuses")
-    typed = ("request", "workspace_state", "checkpoint", "tool_results", "available_tools", "project_rules",
+    typed = ("request", "workspace_state", "checkpoint", "tool_results", "available_tools", "project_rules", "model_project_rules",
              "workspace_summary", "explicit_context", "active_instructions")
     data = {name: getattr(session, name) for name in (*simple, *typed)}
     data["observations"] = [item.payload() for item in session.observations]
@@ -53,7 +53,7 @@ def restore(data, cancellation):
     session = SessionContext(request=UserRequest(**request_data), cancellation=cancellation)
     types = {"workspace_state": WorkspaceSessionState, "checkpoint": TaskCheckpoint,
              "available_tools": list[ToolDefinition],
-             "tool_results": list[ToolResult], "project_rules": list[ProjectRule],
+             "tool_results": list[ToolResult], "project_rules": list[ProjectRule], "model_project_rules": list[ProjectRule],
              "workspace_summary": WorkspaceSummary, "explicit_context": list[ExplicitContextItem],
              "active_instructions": list[InstructionContent]}
     for name, value in raw.items():

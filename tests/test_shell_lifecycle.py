@@ -38,6 +38,31 @@ def registry(tmp_path):
     return result
 
 
+@pytest.mark.parametrize('saved_directory', [False, True])
+def test_rule_context_uses_the_same_implicit_directory_as_execution(tmp_path, saved_directory):
+    nested = tmp_path / 'pkg'
+    nested.mkdir()
+    tools = registry(tmp_path)
+    try:
+        if saved_directory:
+            tools.restore_runtime_state({'shell': {
+                'cwd': str(nested), 'workspace': str(tmp_path), 'reset': False,
+            }})
+        else:
+            assert tools.execute(ToolAction('shell_exec', {'command': 'cd pkg'}), cwd=str(tmp_path)).success
+        action = ToolAction('shell_exec', {'command': 'pwd'})
+        described = tools.rule_context_action(action, cwd=str(tmp_path), allowed_roots=[])
+        assert described.arguments['cwd'] == str(nested)
+        if saved_directory:
+            assert tools.state_for('shell_session') is None
+        result = tools.execute(action, cwd=str(tmp_path))
+        assert result.success
+        assert result.metadata['cwd'] == described.arguments['cwd']
+        assert result.metadata['stdout'].strip() == str(nested)
+    finally:
+        tools.reset_state()
+
+
 def test_cancel_during_command_read_never_resurrects_shell(tmp_path, monkeypatch):
     tools = registry(tmp_path)
     started, release = Event(), Event()

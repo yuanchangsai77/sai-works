@@ -49,6 +49,10 @@ class ProjectRulesLoader(ContextLoader):
         cwd = Path(request.cwd).expanduser().resolve()
         roots = [cwd, *(Path(path).resolve() for path in session.workspace_state.approved_roots)]
         directories = {cwd}
+        for path in session.project_rule_targets:
+            directory = Path(path).resolve()
+            if any(directory.is_relative_to(root) for root in roots):
+                directories.add(directory)
         for observation in session.observations:
             if not observation.success or not observation.certain or not observation.target:
                 continue
@@ -65,17 +69,39 @@ class ProjectRulesLoader(ContextLoader):
                 for rule in self._load_rules(cwd):
                     rules[rule.path] = rule
                 continue
-            root = max((root for root in roots if directory.is_relative_to(root)), key=lambda item: len(item.parts))
-            boundary = root
-            for ancestor in (directory, *directory.parents):
-                if any((ancestor / marker).exists() for marker in PROJECT_BOUNDARY_MARKERS):
-                    boundary = ancestor
-                    break
-                if ancestor == root:
-                    break
-            for rule in self._load_rules(directory, boundary=boundary):
+            root = cwd if directory.is_relative_to(cwd) else min(
+                (root for root in roots if directory.is_relative_to(root)), key=lambda item: len(item.parts)
+            )
+            for rule in self._load_rules(directory, boundary=root):
                 rules[rule.path] = rule
         session.project_rules = list(rules.values())
+
+    def discover_action_rules(self, action, cwd, allowed_roots, session) -> bool:
+        from ..tools.builtins.patch import changed_files_from_diff
+
+        roots = [Path(cwd).resolve(), *(Path(root).resolve() for root in allowed_roots)]
+        paths = ["."]
+        paths.extend(action.arguments[key] for key in ("path", "cwd")
+                     if isinstance(action.arguments.get(key), str))
+        if action.name == "patch":
+            paths.extend(changed_files_from_diff(action.arguments.get("diff", "")))
+        before = {rule.path: (rule.content, rule.truncated) for rule in session.model_project_rules}
+        directories = []
+        for raw in paths:
+            target = Path(raw).expanduser()
+            target = (Path(cwd) / target).resolve() if not target.is_absolute() else target.resolve()
+            if any(target.is_relative_to(root) for root in roots):
+                directory = target if target.is_dir() else target.parent
+                session.project_rule_targets.add(str(directory))
+                directories.append(directory)
+        if not directories:
+            return False
+        self.refresh_observed_paths(session.request, session)
+        after = {rule.path: (rule.content, rule.truncated) for rule in session.project_rules}
+        def applicable(rules):
+            return {path: value for path, value in rules.items()
+                    if any(directory.is_relative_to(Path(path).parent) for directory in directories)}
+        return applicable(before) != applicable(after)
 
     def _load_rules(self, cwd: Path, *, boundary: Path | None = None) -> list[ProjectRule]:
         boundary = boundary or self._project_boundary(cwd)
@@ -95,7 +121,8 @@ class ProjectRulesLoader(ContextLoader):
         return rules
 
     def _read_text(self, path: Path) -> tuple[str, bool]:
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(self.max_bytes + 1)
         truncated = len(data) > self.max_bytes
         chunk = data[: self.max_bytes]
         return chunk.decode("utf-8", errors="replace"), truncated

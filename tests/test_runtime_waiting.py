@@ -62,6 +62,81 @@ def test_approval_releases_slot_and_resumes_exact_actions_after_other_session(tm
     assert runtime.get_submission('first').run_ids == [run_id]
 
 
+def test_waiting_preserves_model_rules_and_legacy_wait_requires_review(tmp_path):
+    from copy import deepcopy
+    from saiworks.context.project_rules import ProjectRulesLoader
+    from saiworks.orchestration.continuation import restore
+
+    (tmp_path / 'AGENTS.md').write_text('PROJECT RULE')
+    runtime = runtime_for(tmp_path, ApprovalModel(), [])
+    loader = ProjectRulesLoader()
+    runtime.engine.context_loaders = [loader]
+    runtime.accept(UserRequest('work', str(tmp_path)), submission_id='rules')
+    assert runtime.advance('rules').state == 'waiting_approval'
+    payload = runtime.task_store.continuation('rules')['payload']
+    session, *_ = restore(payload, None)
+    action = ToolAction('read_file', {'path': 'file.txt'})
+    assert not loader.discover_action_rules(action, str(tmp_path), [], session)
+
+    legacy = deepcopy(payload)
+    legacy['session'].pop('model_project_rules')
+    session, *_ = restore(legacy, None)
+    assert loader.discover_action_rules(action, str(tmp_path), [], session)
+
+
+@pytest.mark.parametrize('new_runtime', [False, True])
+@pytest.mark.parametrize('capability_recovers', [False, True])
+def test_restore_failures_are_retried_after_waiting(tmp_path, new_runtime, capability_recovers):
+    from saiworks.capabilities.local_source import LocalToolCapability, LocalToolboxSource, LocalToolboxSpec
+    from saiworks.capabilities.warehouse import CapabilityWarehouse
+    from saiworks.types import ToolResult
+
+    class Model:
+        turns = 0
+
+        def respond(self, session):
+            diagnostic = 'unavailable' in (session.capability_catalog or '')
+            if session.request.prompt == 'other':
+                assert not diagnostic
+                return ModelReply('Other complete.', done=True)
+            self.turns += 1
+            if self.turns == 1:
+                assert diagnostic
+                return ModelReply('execute', actions=[ToolAction('effect')])
+            assert diagnostic is not capability_recovers
+            if capability_recovers:
+                assert any(tool.name == 'optional_lookup' for tool in session.available_tools)
+            return ModelReply('Complete.', done=True)
+
+    calls, model = [], Model()
+    runtime = runtime_for(tmp_path, model, calls)
+    runtime.engine.capability_warehouse = CapabilityWarehouse([], runtime.engine.tools, runtime.logger)
+    task = runtime.accept(UserRequest('work', str(tmp_path), {
+        'active_capability_ids': ['local:optional:lookup'],
+    }), submission_id='restore-failure')
+    assert runtime.advance('restore-failure').state == 'waiting_approval'
+    assert runtime.task_store.continuation('restore-failure')['payload']['unrestored_capability_ids'] == ['local:optional:lookup']
+    if new_runtime:
+        runtime.close()
+        runtime = runtime_for(tmp_path, model, calls)
+        runtime.engine.capability_warehouse = CapabilityWarehouse([], runtime.engine.tools, runtime.logger)
+    else:
+        assert runtime.execute(UserRequest('other', str(tmp_path))).outcome == 'completed'
+    if capability_recovers:
+        runtime.engine.capability_warehouse.sources = [LocalToolboxSource((LocalToolboxSpec(
+            id='local:optional', name='optional', source='local', description='Optional lookup',
+            tools=(LocalToolCapability('local:optional:lookup', SimpleTool(
+                'optional_lookup', 'lookup', {}, lambda *_: ToolResult('optional_lookup', True, 'ok'),
+            )),),
+        ),))]
+    control = runtime.grant_task_control(task.task_id, {'approve'})
+    approval, = runtime.pending_approvals(control)
+    runtime.decide(control, approval.approval_id, 'approve', expected_action_fingerprint=approval.action_fingerprint)
+    assert runtime.advance('restore-failure').outcome == 'completed'
+    assert calls == ['effect']
+    assert model.turns == 2
+
+
 def test_user_answer_survives_new_runtime_and_remains_a_paired_tool_result(tmp_path):
     calls = []
 

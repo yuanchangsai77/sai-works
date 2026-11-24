@@ -450,6 +450,64 @@ def test_session_capability_ids_restore_into_a_fresh_warehouse():
     assert restored_registry.definition_for("lookup") is not None
 
 
+def test_restore_reports_missing_capability_and_continues_with_valid_items():
+    from saiworks.orchestration.session import SessionContext
+
+    warehouse, registry = _warehouse()
+    warehouse.restore_capabilities(['fake:removed:lookup', 'fake:maps:lookup'])
+    failures = [event for event in warehouse.logger.events if event.name == 'capability.restore.failed']
+    assert len(failures) == 1
+    assert failures[0].payload == {'capability_id': 'fake:removed:lookup', 'error_type': 'KeyError'}
+    assert registry.definition_for('lookup') is not None
+    session = SessionContext(request=UserRequest('continue', '.'))
+    warehouse.apply_to_session(session)
+    assert 'fake:removed:lookup' in session.capability_catalog
+    assert 'unavailable' in session.capability_catalog
+    warehouse.restore_capabilities(['fake:maps:lookup'])
+    warehouse.apply_to_session(session)
+    assert 'fake:removed:lookup' not in session.capability_catalog
+
+
+def test_restore_diagnostic_clears_when_capability_becomes_available():
+    from saiworks.orchestration.session import SessionContext
+
+    source = FakeSource()
+    warehouse, _ = _warehouse(source)
+    warehouse.restore_capabilities(['fake:other:lookup'])
+    session = SessionContext(request=UserRequest('continue', '.'))
+    warehouse.apply_to_session(session)
+    assert 'unavailable' in session.capability_catalog
+    source.toolbox_id = 'fake:other'
+    warehouse.restore_capabilities(['fake:other:lookup'])
+    warehouse.apply_to_session(session)
+    assert warehouse.active_ids({'session'}) == ['fake:other:lookup']
+    assert 'unavailable' not in session.capability_catalog
+
+
+def test_regular_activation_clears_restore_failure_only_after_success():
+    from saiworks.orchestration.session import SessionContext
+
+    source = FakeSource()
+    warehouse, _ = _warehouse(source, max_active_schema_chars=1)
+    warehouse.restore_capabilities(['fake:other:lookup'])
+    session = SessionContext(request=UserRequest('continue', '.'))
+    warehouse.apply_to_session(session)
+    assert 'unavailable' in session.capability_catalog
+
+    source.toolbox_id = 'fake:other'
+    warehouse.open_toolbox('fake:other')
+    with pytest.raises(ValueError, match='schema budget'):
+        warehouse.activate(['fake:other:lookup'], scope='session')
+    warehouse.apply_to_session(session)
+    assert 'unavailable' in session.capability_catalog
+
+    warehouse.max_active_schema_chars = 40_000
+    warehouse.activate(['fake:other:lookup'], scope='session')
+    warehouse.apply_to_session(session)
+    assert warehouse.active_ids({'session'}) == ['fake:other:lookup']
+    assert 'unavailable' not in session.capability_catalog
+
+
 def test_activation_budget_counts_toolboxes_not_leaf_tools():
     logger = InMemoryLogger()
     registry = ToolRegistry(logger)

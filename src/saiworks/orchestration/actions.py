@@ -32,6 +32,7 @@ class ActionEnvironment:
     non_retryable_error_codes: frozenset[str]
     non_resource_control_tools: frozenset[str]
     max_duplicate_skips: int
+    context_loaders: tuple = ()
 
     @property
     def progress_reporter(self):
@@ -91,6 +92,13 @@ class ActionFlow:
         try:
             for index, action in enumerate(actions):
                 self.environment.raise_if_cancelled()
+                if self.needs_replan:
+                    result = ToolResult(action.name, False,
+                        'Not dispatched: review newly discovered project rules and replan this action.',
+                        'progress_required', {'skipped': True})
+                    self._attach_action_metadata(result, action)
+                    self._record(result, synthetic=True)
+                    continue
                 replan = getattr(self.environment.tools, 'requires_state_replan', None)
                 if callable(replan) and replan(action):
                     self._flush_reads(pending)
@@ -277,6 +285,9 @@ class ActionFlow:
             state.completed_actions[key] = result
             return
 
+        if self._project_rules_require_replan(action, cwd):
+            return
+
         decision = services.guardrails.check(action, definition)
         pending_approval = services.execution_context.pending_approval_action
         matches_pending = pending_approval == (
@@ -301,6 +312,8 @@ class ActionFlow:
                     services.progress_reporter.tool_skipped(action, "denied by user")
                 self._attach_action_metadata(result, action)
                 self._record(result, synthetic=True)
+                return
+            if self._project_rules_require_replan(action, cwd):
                 return
             if decision.risk_level != "destructive" and services.execution_context.interaction_handler is None:
                 state.approved_actions.add(approval_key)
@@ -335,6 +348,23 @@ class ActionFlow:
             services.execution_context.action_journal.finish(
                 action_id, result, known_not_started=phase is ExecutionPhase.NOT_STARTED,
             )
+
+    def _project_rules_require_replan(self, action: ToolAction, cwd: str) -> bool:
+        roots = self.permissions.workspace_roots(scopes={"run", "session"})
+        describe = getattr(self.environment.tools, 'rule_context_action', None)
+        context_action = describe(action, cwd=cwd, allowed_roots=roots) if callable(describe) else action
+        for loader in self.environment.context_loaders:
+            discover = getattr(loader, "discover_action_rules", None)
+            if callable(discover) and discover(context_action, cwd, roots, self.session):
+                self.needs_replan = True
+                result = ToolResult(action.name, False,
+                    'Not dispatched: newly discovered project rules must be reviewed before executing. '
+                    'Read the project rules in the next request and replan the remaining actions.',
+                    'progress_required', {'skipped': True})
+                self._attach_action_metadata(result, action)
+                self._record(result, synthetic=True)
+                return True
+        return False
 
     def _may_mutate_workspace(self, risk_level: str) -> bool:
         return risk_level in {"write", "execute", "test", "destructive"}

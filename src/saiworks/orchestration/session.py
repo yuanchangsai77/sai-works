@@ -43,6 +43,8 @@ class SessionContext:
     capability_catalog: str | None = None
     operation_guidance: tuple[str, ...] | None = None
     project_rules: list[ProjectRule] = field(default_factory=list)
+    model_project_rules: list[ProjectRule] = field(default_factory=list)
+    project_rule_targets: set[str] = field(default_factory=set)
     workspace_summary: WorkspaceSummary | None = None
     explicit_context: list[ExplicitContextItem] = field(default_factory=list)
     external_tool_statuses: list[dict[str, object]] = field(default_factory=list)
