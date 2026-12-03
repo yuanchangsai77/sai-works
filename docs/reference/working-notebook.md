@@ -6,7 +6,7 @@
 
 | 工具 | 参数 | 结果 |
 | --- | --- | --- |
-| notebook_index | offset默认0且非负；limit默认16，范围1–32 | 当前revision、有界entries、total/next_offset、可信limits/usage；不返回全部正文 |
+| notebook_index | offset默认0且非负；limit默认16，范围1–32 | 当前revision、有界entries、total/next_offset、可信limits/usage；最近请求页进入当前投影；entries序列化最多8000字符，可能少于limit，不返回全部正文 |
 | notebook_read | id必需；offset默认0且非负；max_chars默认8000，范围1–32000 | 短回执含id/note_revision/revision/offset/next_offset；正文进入下一请求的当前Notebook视图 |
 | notebook_search | query必需且1–256字符；limit默认8，范围1–16 | 命中ID/版本及截断回执；片段进入当前Notebook视图 |
 | notebook_apply | expected_revision非负整数、operation_id为1–160字符、operations为1–16项有序操作，三者必需 | 全部成功才一次提交；返回版本和批量回执；失败不产生部分新状态 |

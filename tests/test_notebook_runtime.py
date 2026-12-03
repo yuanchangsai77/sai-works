@@ -276,3 +276,64 @@ def test_recovery_archives_and_legacy_trace_do_not_reinject_other_task_notes(tmp
         'session_id':'s','task_id':'second','session_trace':[trace]}))
     assert 'PRIVATE_FROM_PREVIOUS_TASK' not in json.dumps(model.requests[0]['messages'])
     assert not current_view(model.requests[0])['index']
+
+@pytest.mark.parametrize('protocol',['native_tools','prompt_json'])
+def test_requested_directory_page_survives_note_history_filter(tmp_path,protocol):
+    notes=[{'op':'create','id':f'n{i:02}','body':'private','title':'t'*160} for i in range(16)]
+    rt,model,_,_=runtime(tmp_path,[mutation(0,'seed',*notes),
+        ('notebook_index',{'offset':14,'limit':2}),'Directory reviewed.'],protocol=protocol)
+    rt.execute(UserRequest('Review the final directory page.',str(tmp_path)))
+    view=current_view(model.requests[2])
+    assert [entry['id'] for entry in view['requested_index']['entries']]==['n14','n15']
+    assert view['requested_index']['next_offset'] is None
+    assert 'n14' not in [entry['id'] for entry in view['index']]
+
+
+def test_failed_notebook_action_keeps_correctable_error_in_current_context(tmp_path):
+    rt,model,_,_=runtime(tmp_path,[('notebook_read',{'id':'missing'}),'Missing note reported.'])
+    rt.execute(UserRequest('Read the requested private note.',str(tmp_path)))
+    receipt=current_view(model.requests[1])['recent_operations'][-1]
+    assert receipt['success'] is False
+    assert 'Note does not exist' in receipt['message']
+
+
+def test_requested_directory_is_bounded_and_refreshes_after_deletion(tmp_path):
+    from saiworks.notebook import NotebookStore
+    from saiworks.notebook_runtime import NotebookBinding
+    book=NotebookStore(tmp_path/'notes').create(owner_id='owner',task_id='task')
+    notes=[{'op':'create','id':f'n{i:02}','body':'x','title':'\x01'*160,
+            'format':'\x02'*64,'labels':['\x03'*64]*8} for i in range(12)]
+    book.apply(notes,expected_revision=0,operation_id='seed')
+    binding=NotebookBinding(book,InMemoryLogger(str(tmp_path/'logs')))
+    result=binding.call('notebook_index',{'limit':16})
+    assert 0<len(result['entries'])<12
+    assert len(json.dumps(result['entries'],ensure_ascii=False))<=8000
+    assert result['next_offset']==len(result['entries'])
+    seen=[entry['id'] for entry in result['entries']]
+    following=result['next_offset']
+    while following is not None:
+        page=binding.call('notebook_index',{'offset':following,'limit':16})
+        seen.extend(entry['id'] for entry in page['entries'])
+        assert page['next_offset'] is None or page['next_offset']>following
+        following=page['next_offset']
+    assert seen==[f'n{i:02}' for i in range(12)]
+    binding.call('notebook_index',{'limit':16})
+    view=json.loads(binding.project().split('\n',1)[1])
+    assert view['requested_index']['entries']==result['entries']
+    book.apply([{'op':'delete','id':'n00'}],expected_revision=1,operation_id='delete')
+    updated=json.loads(binding.project().split('\n',1)[1])['requested_index']
+    assert updated['revision']==2 and updated['total']==11
+    assert updated['entries'][0]['id']=='n01'
+
+
+@pytest.mark.parametrize('protocol',['native_tools','prompt_json'])
+def test_notebook_error_feedback_allows_correction_in_next_round(tmp_path,protocol):
+    rt,model,_,_=runtime(tmp_path,[('notebook_read',{'id':'missing'}),
+        mutation(0,'recover',{'op':'create','id':'missing','body':'Recovered fact'}),
+        ('notebook_read',{'id':'missing'}),'Recovered.'],protocol=protocol)
+    summary=rt.execute(UserRequest('Recover a missing private note.',str(tmp_path)))
+    assert summary.outcome=='completed'
+    assert 'Note does not exist' in current_view(model.requests[1])['recent_operations'][-1]['message']
+    assert current_view(model.requests[3])['requested_reads'][0]['body']=='Recovered fact'
+    assert len(model.requests)==4
+    assert summary.checkpoint.workspace_revision==0

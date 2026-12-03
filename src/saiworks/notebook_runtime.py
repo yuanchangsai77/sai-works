@@ -27,6 +27,7 @@ class NotebookBinding:
         self.book, self.logger = book, logger
         self.pending_reads, self.visible_reads = {}, {}
         self.pending_search, self.visible_search = None, None
+        self.index_selection = None
         self.operations = 0
         self.feedback, self.feedback_seen, self.feedback_omitted = [], False, 0
 
@@ -43,6 +44,8 @@ class NotebookBinding:
         if self.feedback_seen:
             self.feedback, self.feedback_omitted, self.feedback_seen = [], 0, False
         row={"tool":result.name,"success":result.success,"error_code":result.error_code}
+        if not result.success:
+            row["message"] = self._excerpt(str(result.output), 512)
         try:
             value=json.loads(result.output)
         except (ValueError,TypeError):value={}
@@ -63,6 +66,8 @@ class NotebookBinding:
             raise NotebookQuotaExceeded("Private notebook operation budget exhausted for this run")
         if name == "notebook_index":
             value = self.book.index(**arguments)
+            value = self._bounded_index(value, arguments.get("offset", 0))
+            self.index_selection = dict(arguments)
         elif name == "notebook_read":
             identity, offset = arguments["id"], arguments.get("offset", 0)
             limit = min(arguments.get("max_chars", 8000), 8000)
@@ -90,6 +95,16 @@ class NotebookBinding:
             "operation_count":max(1,weight),"seconds":time.perf_counter()-started})
         return value
 
+    @staticmethod
+    def _bounded_index(value, offset):
+        entries = list(value["entries"])
+        while entries and len(json.dumps(entries, ensure_ascii=False)) > 8000:
+            entries.pop()
+        if value["entries"] and not entries:
+            raise NotebookQuotaExceeded("Private notebook directory entry exceeds projection budget")
+        return {**value, "entries": entries,
+                "next_offset": offset + len(entries) if offset + len(entries) < value["total"] else None}
+
     def project(self, observations=()):
         started = time.perf_counter()
         snapshot = self.book.snapshot()
@@ -108,6 +123,13 @@ class NotebookBinding:
                               "body":chunk,
                               "next_offset":offset+len(chunk) if offset+len(chunk)<len(note["body"]) else None})
         view["requested_reads"] = reads
+        if self.index_selection is not None:
+            offset, limit = self.index_selection.get("offset", 0), self.index_selection.get("limit", 16)
+            notes = sorted(snapshot["notes"].values(), key=lambda n: n["id"])
+            entries = [{key: note[key] for key in ("id", "title", "format", "revision", "pinned", "labels")}
+                       for note in notes[offset:offset + limit]]
+            view["requested_index"] = self._bounded_index(
+                {"revision": snapshot["revision"], "entries": entries, "total": len(notes)}, offset)
         query = self.pending_search if self.pending_search is not None else self.visible_search
         if query is not None:
             # Search this same snapshot so concurrent commits cannot mix versions.
