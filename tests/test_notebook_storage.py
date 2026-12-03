@@ -12,6 +12,8 @@ import pytest
 from saiworks.notebook import (NotebookStore, NotebookLimits, NotebookError,
     NotebookConflict, NotebookQuotaExceeded, NotebookCommitUncertain)
 
+pytestmark = pytest.mark.skipif(os.name != 'posix', reason='Storage prototype requires POSIX file locking')
+
 
 @pytest.fixture
 def book(tmp_path):
@@ -53,6 +55,16 @@ def test_unused_notebook_and_read_only_access_do_not_advance_revision(book):
     assert book.index()['revision']==0
     assert book.search('anything')['revision']==0
     assert book.snapshot()['receipts']=={}
+
+
+def test_relative_storage_root_does_not_follow_later_process_cwd(tmp_path,monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    notebook=NotebookStore('private').create(owner_id='owner',task_id='task')
+    apply(notebook,[create()])
+    other=tmp_path/'other';other.mkdir()
+    monkeypatch.chdir(other)
+    assert notebook.read('facts')['note']['body']=='value = 42 kN'
+    assert not (other/'private').exists()
 
 
 def test_batch_failure_rolls_back_all_changes(book):

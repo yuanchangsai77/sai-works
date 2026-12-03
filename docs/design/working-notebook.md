@@ -18,6 +18,8 @@ Notebook独立于历史摘要、模型推理输出和可信执行账本。修改
 
 当前独立原型见[NotebookStore/Notebook](../../src/saiworks/notebook.py)，回归见[存储与事务](../../tests/test_notebook_storage.py)。它提供有界目录/读取/词法检索及create、replace、delete、pin、unpin原子批量；正文不受固定知识结构约束。所有提交回执保留到任务提交配额上限，达到上限后明确拒绝新提交，不通过遗忘操作身份继续盲重放。当前仅支持POSIX文件锁；不把原型测试当作Windows或Runtime接入验收。
 
+独立[投影函数](../../src/saiworks/notebook_projection.py)从一个已提交快照生成最新固定内容和有界普通索引，固定配额包含实际序列化的元数据，超过预算不静默截断。相关[投影回归](../../tests/test_notebook_projection.py)验证修改/删除后的当前视图，以及把该视图显式接入现有打包器后与历史压缩分离；尚未自动接入真实ModelPromptBuilder或治理旧工具历史。
+
 ## 工具与投影目标
 
 后续工具入口复用现有native tools或严格JSON动作，不增加第三种Provider响应格式。目录、读取、检索及批量修改的具体Schema、readonly内部修改权限和持久格式对外可见性仍需先确认。独立存储存在不表示工具已经注册。

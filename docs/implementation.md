@@ -4,6 +4,8 @@
 
 2026-12-03专项补充：上下文字符预算已覆盖保留的Provider扩展并增加最终投影校验，见[上下文机制](runtime/context.md)与[回归](../tests/test_context_provider_budget.py)。[Notebook独立存储](../src/saiworks/notebook.py)及[事务回归](../tests/test_notebook_storage.py)已提供，但未注册模型工具或接入基础Loop；不是已可使用的自主记忆能力。其余领域沿用上述核对范围，笔记的剩余边界见[设计](design/working-notebook.md)。
 
+Notebook另有独立[有界投影](../src/saiworks/notebook_projection.py)和[投影回归](../tests/test_notebook_projection.py)，普通笔记只显示有界索引、固定内容按当前版本完整保留。此函数尚未绑定每轮模型请求，不能据此宣称真实Loop已具备笔记恢复或旧历史清理。
+
 ## 1. 当前阶段
 
 当前系统是以本地软件项目为主要场景的智能体执行框架（Agent Harness）：有模型—工具循环、会话持久化、能力按需激活、执行审批、证据与恢复机制。它已有执行内核基础，但尚不是通用的远程 Execution Platform 或 Distributed Agent Runtime。引擎内部已将模型轮次、动作处理、结果投影、轮次裁决和收尾分为独立职责；单次 Run 的计数与缓存隔离于按 Task 共享的执行上下文。按 Task 持久化取消已桥接所属活动 Run，并与新动作启动按事务排序；已经启动的工具仍登记结果后以 `interrupted` 收尾，不保证立即终止外部副作用。未确认副作用保留为恢复上下文，由模型决定核查与后续动作，核对边界见[任务控制与审批](reference/runtime-control.md)。

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from .notebook_projection import pinned_view, _size
+
 try:
     import fcntl
 except ImportError:
@@ -55,6 +57,8 @@ class NotebookLimits:
     def __post_init__(self):
         if any(type(value) is not int or value < 1 for value in vars(self).values()):
             raise NotebookError("Notebook limits must be positive integers")
+        if self.max_pinned_chars < 2:
+            raise NotebookError("Pinned budget must fit an empty view")
 
 
 def _json(value):
@@ -75,7 +79,7 @@ def _note_id(value):
 
 class NotebookStore:
     def __init__(self, root: str | Path, limits: NotebookLimits | None = None):
-        self.root = Path(root)
+        self.root = Path(root).absolute()
         self.limits = limits or NotebookLimits()
         if self.root.is_symlink():
             raise NotebookError("Notebook root must not be a symlink")
@@ -295,7 +299,7 @@ class Notebook:
 
     def _check_notes(self, notes):
         limits = self.store.limits
-        total_bytes = pinned_chars = 0
+        total_bytes = 0
         if len(notes) > limits.max_notes:
             raise NotebookQuotaExceeded("Notebook note count exceeded")
         for identity, note in notes.items():
@@ -314,6 +318,5 @@ class Notebook:
             if size > limits.max_note_bytes:
                 raise NotebookQuotaExceeded("Notebook note byte limit exceeded")
             total_bytes += size
-            pinned_chars += len(note["body"]) if note["pinned"] else 0
-        if total_bytes > limits.max_active_bytes or pinned_chars > limits.max_pinned_chars:
+        if total_bytes > limits.max_active_bytes or _size(pinned_view(notes)) > limits.max_pinned_chars:
             raise NotebookQuotaExceeded("Notebook active or pinned budget exceeded")
