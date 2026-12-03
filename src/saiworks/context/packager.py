@@ -233,6 +233,12 @@ class ContextPackager:
             messages.append(summary_message)
         messages.extend({key: value for key, value in message.items() if not key.startswith("_")}
                         for message in observations)
+        # Recheck the projection actually sent, including opaque Provider fields.
+        # This is the existing character estimate, not a tokenizer/wire-byte cap.
+        if sum(self._message_cost(message) for message in messages) > budget:
+            self.last_visibility = frozenset()
+            self.last_views = []
+            raise ContextBudgetExceededError("Final projected messages exceed the model context budget")
         return messages
 
     def _compress_working_set(
@@ -351,7 +357,14 @@ class ContextPackager:
         cost = len(str(message.get("content") or ""))
         if message.get("tool_calls"):
             cost += len(json.dumps(message["tool_calls"], ensure_ascii=False))
-        return cost + len(str(message.get("tool_call_id", "")))
+        cost += len(str(message.get("tool_call_id", "")))
+        # Private projection bookkeeping is not sent. Other top-level fields
+        # (reasoning content, signed thinking blocks, refusals, etc.) are kept
+        # verbatim by the Provider adapter and must consume budget as well.
+        extra = {key: value for key, value in message.items()
+                 if key not in {"role", "content", "tool_calls", "tool_call_id"}
+                 and not key.startswith("_")}
+        return cost + (len(json.dumps(extra, ensure_ascii=False)) if extra else 0)
 
     def _group_cost(self, group: list[dict[str, object]]) -> int:
         return sum(self._message_cost(message) for message in group)
