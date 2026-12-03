@@ -11,6 +11,7 @@
 | [工具执行与生命周期](tool-execution.md) | 执行阶段、隔离读取、取消与本地资源清理 |
 | [MCP 生命周期](mcp-lifecycle.md) | 连接代际、并发交换及关闭失败边界 |
 | [工具契约](tool-contract.md) | 模型可见结果、结构化运行信息与展示摘要 |
+| [自主笔记工具](working-notebook.md) | 常驻笔记参数、回执、错误、配额与私有修改权限 |
 | [Skill 文件](skill-format.md) | 安装目录、最小格式、覆盖与解析限制 |
 | [MCP 适配](mcp-adapter.md) | 协议、名称、资源 ID、风险与大小边界 |
 | [配置](configuration.md) | 配置来源、参数、环境与现行限制 |

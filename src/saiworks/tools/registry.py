@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from threading import Lock, RLock
 from concurrent.futures import ThreadPoolExecutor
 
-from ..observations import Observation, ObservationArchive, observation_for
+from ..observations import Observation, ObservationArchive, ObservationSpec, observation_for
 from ..types import ToolAction, ToolDefinition, ToolResult
 from .base import EffectTracker, ExecutionPhase, ToolContext, ToolExecution
 from .result_packager import TRUNCATION_MARKER, ToolResultPackager
@@ -54,6 +54,11 @@ class ToolRegistry:
         self._tools.pop(name, None)
         self._provider_tool_owners.pop(name, None)
         return True
+
+    def internal_notebook_for(self, name):
+        from .notebook import NotebookTool
+        tool = self._tools.get(name)
+        return tool if isinstance(tool, NotebookTool) else None
 
     def state_for(self, name: str, default=None):
         with self._state_lock:
@@ -225,6 +230,11 @@ class ToolRegistry:
     def _finish_execution(self, action, cwd, tool, context, result, action_event, observed_before, tracker):
         adapter = getattr(tool, "observation_adapter", None)
         spec = adapter(action, result, context) if callable(adapter) and result.success else None
+        if self.internal_notebook_for(action.name) is not None:
+            spec = ObservationSpec(control=True, certain=True)
+            result.metadata["_notebook_control"] = True
+        else:
+            result.metadata.pop("_notebook_control", None)
         raw_output = result.output
         observation = Observation.create(action, result, str(Path(cwd).resolve()),
                                          str(context.state.get("active_session_id") or ""), spec)

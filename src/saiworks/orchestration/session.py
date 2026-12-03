@@ -52,6 +52,7 @@ class SessionContext:
     checkpoint: TaskCheckpoint = field(default_factory=TaskCheckpoint)
     cancellation: threading.Event | None = None
     before_model_request: Callable[[], None] | None = None
+    notebook: object | None = None
 
 
     def add_model_message(self, message: str, actions: list[ToolAction] | None = None) -> None:
@@ -79,6 +80,8 @@ class SessionContext:
             argument_text += f" args_ref={action_artifact_ref}"
         self.history.append(f"tool:{result.name}:{status}{argument_text}: {result.output}")
         self._add_observation(result)
+        if self.notebook is not None and result.metadata.get("_notebook_control") is True:
+            return  # Private cognition is not workspace evidence or task progress.
         artifact_refs = self._record_artifacts(result)
         self._record_evidence(result, artifact_refs)
         if result.success:
@@ -176,6 +179,9 @@ class SessionContext:
             record = Observation.create(action, result, self.workspace_state.active_root or self.request.cwd)
             if result.error_code in {"progress_required", "model_output_invalid"}:
                 record = replace(record, control=True)
+            result.metadata["_observation"] = record.payload()
+        if self.notebook is not None and result.metadata.get("_notebook_control") is True:
+            record = replace(record, control=True)
             result.metadata["_observation"] = record.payload()
         self.observations.append(record)
         complete = bool(result.metadata.get("_observation_body_complete", record.complete))

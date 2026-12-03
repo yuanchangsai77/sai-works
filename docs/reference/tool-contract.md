@@ -36,6 +36,8 @@
 
 注册器在单项预算裁剪前生成观察并脱敏归档；内部 metadata 只携带记录身份和投影完整性，不包含额外完整正文。观察新增不等于完成证据；完成仍使用原有 evidence/checkpoint 契约。
 
+[自主笔记工具](working-notebook.md)沿用本外层契约，读取/检索的output是短回执，正文进入独立当前Notebook数据段。真实内置类型取得内部认知准入；执行器生成的_notebook_control用于区分私有操作，外部工具同名metadata会被清除。它不是可由模型提交的字段，不产生外部Evidence。
+
 ## 放置原则
 
 模型可能需要继续工作的短结果放 `ToolResult.output`。`ToolRegistry` 在结果离开工具时统一

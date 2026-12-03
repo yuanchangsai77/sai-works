@@ -31,7 +31,7 @@ class Runtime:
 
     def __init__(self, engine, logger=None, session_store=None,
                  subagent_coordinator=None, subagent_runner=None, subagent_grant=None, task_store=None,
-                 approval_ttl_seconds: int = 300):
+                 approval_ttl_seconds: int = 300, notebook_enabled: bool = True):
         self.engine = engine
         self.logger = logger
         self.session_store = session_store
@@ -39,6 +39,21 @@ class Runtime:
         self.subagent_runner = subagent_runner
         self.subagent_grant = subagent_grant
         self.task_store = task_store
+        from .orchestration.engine import ExecutionEngine
+        if isinstance(engine, ExecutionEngine):
+            import os
+            from .notebook_runtime import NotebookRuntime
+            from .tools.registry import ToolRegistry
+            from .tools.notebook import NotebookTool
+            notebook_logger = logger or engine.logger
+            engine.notebook_factory = None
+            if isinstance(engine.tools, ToolRegistry):
+                for name,tool in list(engine.tools._tools.items()):
+                    if isinstance(tool, NotebookTool):engine.tools.unregister(name)
+            if (notebook_enabled and os.name == "posix" and isinstance(engine.tools, ToolRegistry)
+                    and hasattr(notebook_logger,"base_dir")):
+                root = Path(notebook_logger.base_dir).absolute().parent / "notebooks"
+                engine.notebook_factory = NotebookRuntime(root, notebook_logger).bind
         self.approval_ttl_seconds = approval_ttl_seconds
         self.sessions = SessionCoordinator(self)
         self.capabilities = RuntimeCapabilities(self)

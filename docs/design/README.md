@@ -14,6 +14,5 @@
 | [共享信任域](trust-domain.md) | 身份、访问、凭据、票据、撤销及跨项目责任 |
 | [协议边界](protocol-boundaries.md) | 何时需要跨进程协议及兼容性协商 |
 | [探索范围](exploration.md) | 经验、非 Coding 和连续认知假设，不能提升为近期承诺 |
-| [自主工作笔记](working-notebook.md) | 模型自主维护的任务笔记、独立存储、事务及上下文投影边界 |
 
 持久化接受、引擎职责和观察工作集已有实现，其现行定义分别归[接受参考](../reference/runtime-acceptance.md)、[智能体运行时](../runtime/agent-runtime.md)和[上下文机制](../runtime/context.md)。不再保留同内容的提案占位页、实施计划或临时跟踪文件。跨项目字段、错误码和语义变化仍需先说明影响并确认。

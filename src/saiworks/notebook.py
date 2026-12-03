@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,10 @@ class NotebookCommitUncertain(NotebookError):
         self.scope = scope
 
 
+class NotebookBusy(NotebookError):
+    pass
+
+
 @dataclass(frozen=True)
 class NotebookLimits:
     max_notes: int = 64
@@ -53,6 +58,7 @@ class NotebookLimits:
     max_batch_bytes: int = 65_536
     max_commits: int = 256
     max_snapshot_bytes: int = 4_194_304
+    lock_timeout_seconds: int = 5
 
     def __post_init__(self):
         if any(type(value) is not int or value < 1 for value in vars(self).values()):
@@ -77,10 +83,17 @@ def _note_id(value):
     return value
 
 
+def notebook_usage(state):
+    return {"notes":len(state["notes"]),"commits":state["revision"],
+            "active_bytes":sum(len(note["body"].encode("utf-8")) for note in state["notes"].values()),
+            "pinned_chars":_size(pinned_view(state["notes"]))}
+
+
 class NotebookStore:
-    def __init__(self, root: str | Path, limits: NotebookLimits | None = None):
+    def __init__(self, root: str | Path, limits: NotebookLimits | None = None, *, cancellation=None):
         self.root = Path(root).absolute()
         self.limits = limits or NotebookLimits()
+        self.cancellation = cancellation
         if self.root.is_symlink():
             raise NotebookError("Notebook root must not be a symlink")
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -101,6 +114,18 @@ class NotebookStore:
         notebook.snapshot()  # Validate persisted identity before exposing a handle.
         return notebook
 
+    def bind_task(self, *, owner_id: str, task_id: str):
+        """Trusted Runtime binding; no scope/path selector is exposed to models."""
+        owner_id, task_id = _identity(owner_id, "owner"), _identity(task_id, "task")
+        scope = hashlib.sha256(_json(["runtime-task", owner_id, task_id]).encode()).hexdigest()[:32]
+        notebook = self._handle(scope, owner_id, task_id)
+        with notebook._locked():
+            if not notebook.path.exists() and not notebook.path.is_symlink():
+                notebook._write(dict(format=1, scope=scope, owner=owner_id,
+                                     task=task_id, revision=0, notes={}, receipts={}))
+            notebook._load()
+        return notebook
+
     def _handle(self, scope, owner_id, task_id):
         if not isinstance(scope, str) or not re.fullmatch(r"[a-f0-9]{32}", scope):
             raise NotebookError("Invalid notebook identity")
@@ -119,7 +144,17 @@ class Notebook:
             raise NotebookError("This storage prototype requires POSIX file locking")
         fd = os.open(self.path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "r+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            deadline=time.monotonic()+self.store.limits.lock_timeout_seconds
+            while True:
+                if self.store.cancellation is not None and self.store.cancellation.is_set():
+                    raise KeyboardInterrupt
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic()>=deadline:
+                        raise NotebookBusy("Private notebook lock acquisition timed out; no commit dispatched")
+                    time.sleep(0.01)
             try:
                 yield
             finally:
@@ -204,7 +239,8 @@ class Notebook:
                    for note in notes[offset:offset + limit]]
         following = offset + len(entries)
         return dict(revision=state["revision"], entries=entries, total=len(notes),
-                    next_offset=following if following < len(notes) else None)
+                    next_offset=following if following < len(notes) else None,
+                    usage=notebook_usage(state),limits=dict(vars(self.store.limits)))
 
     def read(self, note_id, *, offset=0, max_chars=8000):
         if type(offset) is not int or offset < 0 or type(max_chars) is not int or not 1 <= max_chars <= 32000:

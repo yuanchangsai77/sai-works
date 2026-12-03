@@ -155,6 +155,7 @@ class ExecutionEngine:
         self._tool_cleanup_lock = threading.RLock()
         self.last_failure_summary: ExecutionSummary | None = None
         self.current_session: SessionContext | None = None
+        self.notebook_factory = None
 
     @property
     def current_session(self) -> SessionContext | None:
@@ -285,9 +286,10 @@ class ExecutionEngine:
                 attach_state('request_user_input', self._execution_context.interaction_handler)
         self._keep_tool_state = session_key is not None
         permissions = PermissionContext()
-        available_tools = self._available_tool_definitions(request)
         provider_statuses = getattr(self.tools, "provider_statuses", list)()
         checkpoint = self._initial_checkpoint(request)
+        notebook = self.notebook_factory(request,checkpoint,self.tools,self._execution_context.cancellation) if callable(self.notebook_factory) else None
+        available_tools = self._available_tool_definitions(request)
         workspace_state = self._workspace_state(request)
         session_request = UserRequest(
             prompt=request.prompt,
@@ -349,6 +351,7 @@ class ExecutionEngine:
                     )
 
         self._execution_context.execution_started = True
+        session.notebook = notebook
         model_turn = ModelTurn(self, session, state)
         recorder = ResultRecorder(self.logger, session, self._refresh_task_workspace_context)
         turn_decision = TurnDecision(self, session, state, request_intent, recorder)
@@ -711,6 +714,8 @@ class ExecutionEngine:
             "capability_toolbox_unavailable",
         }
         for result in reversed(results):
+            if result.metadata.get("_notebook_control") is True:
+                continue
             if result.success:
                 later_successes.add(result.name)
                 continue
@@ -805,6 +810,7 @@ class ExecutionEngine:
             definition
             for definition in definitions
             if definition.risk_level in allowed or definition.name in self.subagent_only_tools
+            or getattr(self.tools,"internal_notebook_for",lambda name:None)(definition.name) is not None
         ]
 
     def _session_key(self, request: UserRequest) -> str | None:

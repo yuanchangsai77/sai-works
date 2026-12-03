@@ -204,9 +204,17 @@ class ActionFlow:
                 self.state.tool_seconds = previous_seconds + max(0.0, time.monotonic() - started)
 
     def _record(self, result: ToolResult, *, synthetic: bool = False, refresh: bool = False) -> None:
+        notebook = getattr(self.environment.tools, "internal_notebook_for", lambda name:None)(result.name)
+        if notebook is not None:
+            result.metadata["_notebook_control"] = True
+            refresh = False
+        else:
+            result.metadata.pop("_notebook_control", None)
         if self._admission_records is not None:
             self._admission_records.append((result, synthetic, refresh))
             return
+        if notebook is not None:
+            notebook.binding.record_result(result)
         self.recorder.record(result, synthetic=synthetic, refresh_workspace=refresh)
         self.results.append(result)
 
@@ -235,7 +243,8 @@ class ActionFlow:
             return
 
         key = self._action_key(action)
-        previous = state.completed_actions.get(key)
+        notebook = getattr(services.tools, "internal_notebook_for", lambda name:None)(action.name)
+        previous = None if notebook is not None else state.completed_actions.get(key)
         cache_check = getattr(services.tools, "cached_result_valid", None)
         if previous is not None:
             observation = observation_for(previous)
@@ -273,7 +282,7 @@ class ActionFlow:
                 if services.progress_reporter:
                     services.progress_reporter.tool_skipped(action, "blocked by preflight")
                 self._record(result, synthetic=True)
-                if result.error_code in services.non_retryable_error_codes:
+                if result.error_code in services.non_retryable_error_codes and notebook is None:
                     state.completed_actions[key] = result
                 return
 
@@ -285,10 +294,11 @@ class ActionFlow:
             state.completed_actions[key] = result
             return
 
-        if self._project_rules_require_replan(action, cwd):
+        if notebook is None and self._project_rules_require_replan(action, cwd):
             return
 
-        decision = services.guardrails.check(action, definition)
+        decision = (services.guardrails.check_notebook(action, notebook) if notebook is not None
+                    else services.guardrails.check(action, definition))
         pending_approval = services.execution_context.pending_approval_action
         matches_pending = pending_approval == (
             action.name, action.arguments,
@@ -338,7 +348,7 @@ class ActionFlow:
         finally:
             state.tool_seconds += max(0.0, time.monotonic() - started)
         self._record(result, refresh=True)
-        if result.success or result.error_code in services.non_retryable_error_codes:
+        if notebook is None and (result.success or result.error_code in services.non_retryable_error_codes):
             if result.success and self._may_mutate_workspace(decision.risk_level):
                 state.clear_action_cache()
                 if "workspace_change" in result.metadata.get("evidence", []):
@@ -370,6 +380,8 @@ class ActionFlow:
         return risk_level in {"write", "execute", "test", "destructive"}
 
     def _delegated_scope_problem(self, action, definition, request: UserRequest) -> ToolResult | None:
+        if getattr(self.environment.tools,"internal_notebook_for",lambda name:None)(action.name) is not None:
+            return None
         contract = request.metadata.get("delegated_task")
         if not isinstance(contract, dict) or definition is None:
             return None
@@ -475,6 +487,9 @@ class ActionFlow:
         try:
             self.environment.raise_if_cancelled()
             journal = self.environment.execution_context.action_journal
+            internal_notebook = getattr(self.environment.tools,"internal_notebook_for",lambda name:None)(action.name) is not None
+            if internal_notebook:
+                journal = None  # Private commits have their own durable receipts.
             if journal is not None:
                 action_id = journal.start(action, cwd, risk_level)
             if action_id is not None:
@@ -485,7 +500,8 @@ class ActionFlow:
                 })
             execution = yield ToolCall(
                 action, cwd, permissions.workspace_roots(scopes={"run", "session"}),
-                parallel_allowed=risk_level == "read",
+                parallel_allowed=risk_level == "read" and not internal_notebook,
+                count_action=not internal_notebook,
             )
             result, phase = execution.result, execution.phase
             self._attach_action_metadata(result, action)

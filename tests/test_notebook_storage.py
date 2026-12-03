@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from saiworks.notebook import (NotebookStore, NotebookLimits, NotebookError,
-    NotebookConflict, NotebookQuotaExceeded, NotebookCommitUncertain)
+    NotebookConflict, NotebookQuotaExceeded, NotebookCommitUncertain, NotebookBusy)
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='Storage prototype requires POSIX file locking')
 
@@ -221,3 +221,13 @@ def test_separate_processes_do_not_overwrite_the_same_expected_revision(book):
     finally:
         for process in processes:
             if process.poll() is None:process.kill();process.communicate()
+
+
+def test_lock_contention_has_deadline_and_cancellation(book,monkeypatch):
+    import threading
+    from saiworks import notebook as module
+    with patch.object(module.fcntl,'flock',side_effect=BlockingIOError), \
+            patch.object(module.time,'monotonic',side_effect=[0,10]):
+        with pytest.raises(NotebookBusy):book.snapshot()
+    cancellation=threading.Event();cancellation.set();book.store.cancellation=cancellation
+    with pytest.raises(KeyboardInterrupt):book.snapshot()

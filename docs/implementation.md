@@ -2,9 +2,7 @@
 
 核对于 2026-11-18：对照 Runtime/TaskStore、桌面应用投影、能力仓库、上下文装配和工具批次实现。本文只汇总当前事实与限制，工作状态只维护在[路线图](roadmap.md)。历次测试与环境见[证据索引](archive/README.md)，不将历史结果当作本次验收。
 
-2026-12-03专项补充：上下文字符预算已覆盖保留的Provider扩展并增加最终投影校验，见[上下文机制](runtime/context.md)与[回归](../tests/test_context_provider_budget.py)。[Notebook独立存储](../src/saiworks/notebook.py)及[事务回归](../tests/test_notebook_storage.py)已提供，但未注册模型工具或接入基础Loop；不是已可使用的自主记忆能力。其余领域沿用上述核对范围，笔记的剩余边界见[设计](design/working-notebook.md)。
-
-Notebook另有独立[有界投影](../src/saiworks/notebook_projection.py)和[投影回归](../tests/test_notebook_projection.py)，普通笔记只显示有界索引、固定内容按当前版本完整保留。此函数尚未绑定每轮模型请求，不能据此宣称真实Loop已具备笔记恢复或旧历史清理。
+2026-12-03专项补充：上下文字符预算已覆盖保留的Provider扩展并增加最终投影校验，见[上下文机制](runtime/context.md)与[回归](../tests/test_context_provider_budget.py)。POSIX规范Runtime已接通常驻Notebook工具、私有存储和每轮投影，见[机制](runtime/working-notebook.md)、[工具参数](reference/working-notebook.md)与[真实Loop Mock回归](../tests/test_notebook_runtime.py)。模型自主选择全部操作，没有每轮维护要求；这不表示真实模型收益、Windows或强多租户隔离已经验收。其余领域沿用上述核对范围。
 
 ## 1. 当前阶段
 
