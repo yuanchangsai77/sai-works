@@ -67,7 +67,10 @@ class ModelPromptBuilder:
                 'remaining_seconds':None if budget.deadline is None else budget.remaining(),
                 'finalizing':budget.finalizing,'requests_limit':budget.limits.max_requests,
                 'token_admission_limit':budget.limits.max_tokens,'compression_seconds_limit':budget.compression_seconds,
-                'finalization_seconds':budget.reserve,'usage':budget.snapshot()['rows']},ensure_ascii=False)
+                'finalization_seconds':budget.reserve,
+                'finalization_tokens':budget.limits.finalization_tokens,
+                'finalization_requests':budget.limits.finalization_requests,
+                'usage':budget.snapshot()['rows']},ensure_ascii=False)
 
         if session.notebook is not None:
             from ..notebook_runtime import notebook_history

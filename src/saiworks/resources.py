@@ -25,6 +25,8 @@ class BudgetLimits:
     finalization_fraction: float = .05
     finalization_max_seconds: float = 300.0
     memory_operations: int = 256
+    finalization_tokens: int = 0
+    finalization_requests: int = 0
 
     def __post_init__(self):
         for name in ('max_requests','max_tokens','compression_requests','compression_max_output','main_max_output','memory_operations'):
@@ -34,6 +36,10 @@ class BudgetLimits:
             raise ValueError('Invalid resource fractions')
         if not 0 < self.compression_request_seconds < math.inf or not 0 <= self.finalization_max_seconds < math.inf:
             raise ValueError('Invalid resource deadlines')
+        if type(self.finalization_tokens)is not int or not 0<=self.finalization_tokens<self.max_tokens:
+            raise ValueError('Finalization tokens must fit inside the total budget')
+        if type(self.finalization_requests)is not int or not 0<=self.finalization_requests<self.max_requests:
+            raise ValueError('Finalization requests must fit inside the total budget')
 
 
 class BudgetManager:
@@ -94,7 +100,11 @@ class BudgetManager:
 
     @property
     def finalizing(self):
-        return self.deadline is not None and self.remaining()<=self.reserve
+        used=sum(row['tokens'] for row in self.rows.values())
+        requests=sum(row['requests'] for key,row in self.rows.items() if key!='memory')
+        return ((self.deadline is not None and self.remaining()<=self.reserve)
+                or (self.limits.finalization_tokens>0 and used>=self.limits.max_tokens-self.limits.finalization_tokens)
+                or (self.limits.finalization_requests>0 and requests>=self.limits.max_requests-self.limits.finalization_requests))
 
     def _row(self,category):
         return self.rows.setdefault(category,dict(requests=0,tokens=0,seconds=0.,unknown_usage=0,
@@ -106,6 +116,10 @@ class BudgetManager:
                     'remaining_seconds':None if self.deadline is None else self.remaining(),
                     'pending_seconds':{category:sum(lease[4] for lease in self._leases.values() if lease[0]==category and math.isfinite(lease[4])) for category in self.rows},
                     'compression_seconds_limit':self.compression_seconds,'finalization_seconds':self.reserve,
+                    'total_tokens':sum(row['tokens'] for row in self.rows.values()),
+                    'token_limit':self.limits.max_tokens,'request_limit':self.limits.max_requests,
+                    'finalization_tokens':self.limits.finalization_tokens,
+                    'finalization_requests':self.limits.finalization_requests,'finalizing':self.finalizing,
                     'hard_deadline':self.hard_deadline,
                     'deadline_unix':time.time()+self.remaining() if self.hard_deadline and self.deadline is not None else None}
 
@@ -126,9 +140,15 @@ class BudgetManager:
         elif category in {'compression','child','auxiliary'} and self.finalizing:reason='finalization_reserve'
         elif category=='compression' and row['requests']>=self.limits.compression_requests:reason='compression_requests'
         elif category=='compression' and row['seconds']+row.get('estimated_seconds',0)+active>=self.compression_seconds:reason='compression_time'
-        if reason is None and sum(r['tokens'] for r in self.rows.values())+estimate>self.limits.max_tokens:reason='tokens'
+        used=sum(r['tokens'] for r in self.rows.values())
+        requests=sum(r['requests'] for key,r in self.rows.items() if key!='memory')
+        if reason is None and category!='main' and (
+            used+estimate>self.limits.max_tokens-self.limits.finalization_tokens
+            or requests>=self.limits.max_requests-self.limits.finalization_requests):reason='finalization_reserve'
+        if reason is None and used+estimate>self.limits.max_tokens:reason='tokens'
         if reason:
-            self._event('budget.denied',category=category,reason=reason)
+            self._event('budget.denied',category=category,reason=reason,total_tokens=used,
+                        prompt_tokens=estimate,token_limit=self.limits.max_tokens)
             raise ResourceExhausted(category,reason)
         return row,active
 
@@ -150,7 +170,7 @@ class BudgetManager:
             self._next+=1;identity=self._next
             row['requests']+=1;row['tokens']+=estimate;row['unknown_usage']+=1
             self._leases[identity]=(category,self.clock(),estimate,max_output,duration)
-            self._event('budget.reserved',category=category,requests=row['requests'],reserved_tokens=estimate,seconds=duration)
+            self._event('budget.reserved',category=category,requests=row['requests'],prompt_tokens=estimate,seconds=duration)
             return identity,duration
 
     def finish(self,identity,usage=None):
@@ -170,7 +190,7 @@ class BudgetManager:
                 if max_output and values[1]>max_output:row['overshoots']+=1
             if not known:row['unknown_reasoning']=row.get('unknown_reasoning',0)+1
             self._event('budget.charged',category=category,seconds=elapsed,known_usage=known,unknown_reasoning=row.get('unknown_reasoning',0),
-                        tokens=row['tokens'],unknown_usage=row['unknown_usage'],overshoots=row['overshoots'],estimated_seconds=row.get('estimated_seconds',0))
+                        total_tokens=row['tokens'],unknown_usage=row['unknown_usage'],overshoots=row['overshoots'],estimated_seconds=row.get('estimated_seconds',0))
 
     def memory_operation(self,count=1):
         with self.lock:

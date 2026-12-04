@@ -75,6 +75,9 @@ class OpenAICompatibleModelClient:
         stream: bool = False,
         on_stream_delta: Callable[[str], None] | None = None,
         on_natural_language_delta: Callable[[NaturalLanguageDelta], None] | None = None,
+        token_context_trigger: int | None = None,
+        model_input_tokens: int = 983616,
+        token_counter=None,
     ) -> None:
         if config is not None:
             base_url = config.base_url
@@ -101,6 +104,13 @@ class OpenAICompatibleModelClient:
             ContextPackager(self.capability_profile.context_budget_chars)
         )
         self.parser = parser or ModelReplyParser(logger=logger)
+        from ..context.tokens import TokenCounter,enable_token_context
+        self.token_counter=token_counter or TokenCounter()
+        if token_context_trigger is None and self.model.split('/')[-1].startswith('qwen3.7-plus'):
+            token_context_trigger=256000
+        if token_context_trigger is not None:
+            enable_token_context(self.prompt_builder.context_packager,self.token_counter,
+                                 trigger=token_context_trigger,input_limit=model_input_tokens)
         self._direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _compress_context_segment(
@@ -170,17 +180,18 @@ class OpenAICompatibleModelClient:
         payload=dict(payload)
         max_output=budget.limits.compression_max_output if category=='compression' else int(payload.get('max_tokens',getattr(self,'output_token_limit',budget.limits.main_max_output)))
         payload['max_tokens']=min(int(payload.get('max_tokens',max_output)),max_output)
-        identity,duration=budget.begin(category,estimated_input=len(json.dumps(payload,ensure_ascii=False).encode()),
+        identity,duration=budget.begin(category,estimated_input=self.token_counter.count(payload),
                                        max_output=payload['max_tokens'],
                                        timeout=self.stream_max_seconds if payload.get('stream') else self.timeout)
         if self.logger:self.logger.record('budget.dispatch',{'request_id':request_id,'category':category,
-            'max_output_tokens':payload['max_tokens'],'timeout_seconds':duration})
+            'completion_tokens':payload['max_tokens'],'timeout_seconds':duration})
         previous=getattr(self,'_resource_deadline',None)
         self._resource_deadline=time.monotonic()+duration
         response=None
         self._last_transport_usage=(None,None)
         try:
             response=self._post_json(url,payload,request_id=request_id)
+            self.token_counter.observe(payload,response.get('usage'))
             if isinstance(response.get('model'),str):self.resolved_model=response['model']
             if category=='compression':
                 usage=response.get('usage') or {}
@@ -262,6 +273,10 @@ class OpenAICompatibleModelClient:
         if packager is not None:
             packager.summary_policy=('incremental-bounded-v1',self.model,self.base_url,getattr(self,'resolved_model',self.model))
         available_tools = deepcopy(session.available_tools)
+        if packager is not None and getattr(packager,'token_counter',None) is not None:
+            packager.token_extra={'tools':self.prompt_builder.build_tools(available_tools)
+                if self.capability_profile.action_protocol=='native_tools' else [],
+                'correction':session.model_correction,'model':self.model}
         session.request.metadata["model_capability_profile"] = {
             "structured_output_mode": self.capability_profile.structured_output_mode,
             "native_tool_calls": self.capability_profile.native_tool_calls,
@@ -277,6 +292,10 @@ class OpenAICompatibleModelClient:
             ),
         )
         if self.logger and packager is not None:
+            if getattr(packager,'token_counter',None) is not None:
+                self.logger.record('context.token_estimate',{'prompt_tokens':packager.last_token_estimate,
+                    'threshold':packager.token_trigger,'reason':packager.last_token_quality,
+                    'triggered':packager.last_token_triggered})
             self.logger.record('context.cache_stats',{'category':'working_set',
                 'lookups':getattr(packager,'last_cache_lookups',0),'hits':getattr(packager,'last_cache_hits',0),
                 'incremental_reuses':getattr(packager,'last_incremental_reuses',0)})

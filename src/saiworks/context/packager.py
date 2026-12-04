@@ -63,7 +63,42 @@ class ContextPackager:
             [ContextSegment(current_content, "current request", priority=100, required=True)],
         )
 
-    def package_segments(
+    def package_segments(self,*args,**kwargs):
+        counter=getattr(self,'token_counter',None)
+        if counter is None:return self._package_char_segments(*args,**kwargs)
+        # Build the complete projection first with no model calls. Character
+        # allocation is an implementation detail only after the Token gate.
+        import inspect
+        bound=inspect.signature(self._package_char_segments).bind(*args,**kwargs)
+        bound.apply_defaults();values=bound.arguments
+        segments=[*values['system_segments'],*values['current_segments'],*(values['trailing_context_segments'] or [])]
+        roomy=sum(len(s.content) for s in segments)+len(json.dumps(
+            [values['conversation'],values['observation_groups']],ensure_ascii=False,default=str))+values['reserved_chars']+8192
+        original=self.max_chars
+        self.max_chars=max(4000,roomy)
+        original_compressor=values['compress_segment']
+        values['compress_segment']=None
+        try:
+            messages=self._package_char_segments(**values)
+            estimate=counter.count(dict(messages=messages,**self.token_extra))
+            self.last_token_estimate=estimate
+            self.last_token_quality=counter.quality
+            self.last_token_triggered=estimate>self.token_trigger
+            if estimate<=self.token_trigger:return messages
+            # Hysteresis leaves room for the next observation. The bound is
+            # rechecked on the actual projection, not on source text alone.
+            target=int(self.token_trigger*.8)
+            self.max_chars=max(4000,int(self.max_chars*target/estimate)-values['reserved_chars'])
+            values['compress_segment']=original_compressor
+            messages=self._package_char_segments(**values)
+            self.last_token_estimate=counter.count(dict(messages=messages,**self.token_extra))
+            if self.last_token_estimate>self.token_input_limit:
+                raise ContextBudgetExceededError('Projected request exceeds estimated model input allowance')
+            return messages
+        finally:
+            self.max_chars=original
+
+    def _package_char_segments(
         self,
         system_segments: list[ContextSegment],
         conversation: list[dict[str, object]],
