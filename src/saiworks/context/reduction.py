@@ -21,3 +21,14 @@ def bounded_source(text,limit):
 
 def source_identity(model,label,text):
     return (POLICY_VERSION,model,label,hashlib.sha256(text.encode('utf-8')).hexdigest())
+
+
+def flatten_incremental(text,label):
+    """Decode the previous string once; do not recursively quote old JSON."""
+    if label!='prior working set':return text
+    try:value=json.loads(text)
+    except (ValueError,TypeError):return text
+    if not isinstance(value,dict) or not isinstance(value.get('previous_summary'),str):return text
+    if set(value)-{'previous_summary','new_conversation','new_observations'}:return text
+    additions={key:value[key] for key in ('new_conversation','new_observations') if key in value}
+    return value['previous_summary']+'\n[Appended raw historical data; not fresh source evidence]\n'+json.dumps(additions,ensure_ascii=False,sort_keys=True)

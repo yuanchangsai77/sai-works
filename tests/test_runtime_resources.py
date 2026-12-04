@@ -262,3 +262,15 @@ def test_explicit_wall_deadline_and_existing_approval_wait_semantics(tmp_path,mo
     restored_wall=BudgetManager(seconds=100,clock=clock,checkpoint=wall_cp,hard_deadline=True)
     assert restored_active.remaining()==100
     assert restored_wall.remaining()==0
+
+
+def test_incremental_raw_cache_does_not_grow_recursive_json_escaping(tmp_path):
+    from saiworks.context.reduction import flatten_incremental
+    value='An existing conclusion'
+    for i in range(30):
+        original=json.dumps({'previous_summary':value,'new_conversation':[],
+                             'new_observations':[[{'role':'tool','content':f'fact {i} = 10\\n'}]]})
+        value=flatten_incremental(original,'prior working set')
+    assert len(value)<6000
+    assert 'fact 0 = 10' in value and 'fact 29 = 10' in value
+    assert value.count('An existing conclusion')==1

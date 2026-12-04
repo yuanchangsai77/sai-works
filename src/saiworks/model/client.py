@@ -106,15 +106,18 @@ class OpenAICompatibleModelClient:
     def _compress_context_segment(
         self, segment: ContextSegment, limit: int, session: SessionContext | None = None,
     ) -> str:
-        from ..context.reduction import bounded_source, source_identity
+        from ..context.reduction import bounded_source, source_identity,flatten_incremental
         if limit <= 0:
             raise RuntimeError("no room remains for a context summary")
+        material=flatten_incremental(segment.content,segment.label)
         cache = session.context_segment_summary_cache if session is not None else None
-        key = source_identity(f'{self.model}@{self.base_url}#{getattr(self,"resolved_model",self.model)}', segment.label, segment.content)
-        if len(segment.content) <= limit:
-            return segment.content
+        key = source_identity(f'{self.model}@{self.base_url}#{getattr(self,"resolved_model",self.model)}', segment.label, material)
+        if len(material) <= limit:
+            return material
         knowledge=getattr(getattr(session,'notebook',None),'knowledge',None) if session is not None else None
-        if knowledge is not None:knowledge.archive.add(segment.label,segment.content)
+        if knowledge is not None:
+            knowledge.archive.add(segment.label,segment.content)
+            if material!=segment.content:knowledge.archive.add(segment.label+' projection',material)
         cached = cache.get(key) if cache is not None else None
         if cached and len(cached) <= limit:
             if self.logger:self.logger.record('context.cache_hit', {'category':'segment'})
@@ -123,17 +126,17 @@ class OpenAICompatibleModelClient:
         if session is not None:
             if session.compaction_calls >= 1 or session.compaction_active or getattr(self,'_compression_active',False):
                 if self.logger:self.logger.record('context.fallback', {'reason':'request_limit'})
-                return bounded_source(segment.content,limit)
+                return bounded_source(material,limit)
             session.compaction_calls += 1
             session.compaction_active = True
-        if getattr(self,'_compression_active',False):return bounded_source(segment.content,limit)
+        if getattr(self,'_compression_active',False):return bounded_source(material,limit)
         self._compression_active=True
         # A single bounded incremental request, not recursive map/reduce.
-        request_text=bounded_source(segment.content,min(24000,max(512,self.capability_profile.context_budget_chars//2)))
+        request_text=bounded_source(material,min(24000,max(512,self.capability_profile.context_budget_chars//2)))
         budget=getattr(session,'budget',None) if session is not None else None
         before_requests=budget.rows.get('compression',{}).get('requests',0) if budget is not None else 0
         attempted=False;degraded=False
-        partial_prefix=('Partial summary of selected source excerpts; original sha256:'+key[-1]+'. Use runtime_history for omitted material.\n') if len(request_text)<len(segment.content) else ''
+        partial_prefix=('Partial summary of selected source excerpts; source projection sha256:'+key[-1]+'. Use runtime_history for omitted material.\n') if len(request_text)<len(material) else ''
         try:
             target=min(limit-len(partial_prefix),2000)
             if target<16:raise ContextSummaryTooLongError('No space for explicit partial-summary label')
@@ -145,7 +148,7 @@ class OpenAICompatibleModelClient:
         except Exception as error:
             degraded=True
             if self.logger:self.logger.record('context.fallback',{'reason':type(error).__name__})
-            summary=bounded_source(segment.content,limit)
+            summary=bounded_source(material,limit)
         finally:
             self._compression_active=False
             if session is not None:session.compaction_active=False
@@ -175,6 +178,7 @@ class OpenAICompatibleModelClient:
         previous=getattr(self,'_resource_deadline',None)
         self._resource_deadline=time.monotonic()+duration
         response=None
+        self._last_transport_usage=(None,None)
         try:
             response=self._post_json(url,payload,request_id=request_id)
             if isinstance(response.get('model'),str):self.resolved_model=response['model']
