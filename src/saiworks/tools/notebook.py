@@ -1,41 +1,12 @@
-"""Runtime-issued private cognition tools; not external workspace writes."""
-import json
-
-from .base import SimpleTool
-from ..notebook import NotebookError, NotebookConflict, NotebookQuotaExceeded, NotebookCommitUncertain, NotebookBusy
-from ..types import ToolResult
+"""Runtime-issued autonomous Notebook tools on the private control boundary."""
+from .private_runtime import PrivateRuntimeTool
 
 NOTEBOOK_NAMES = frozenset({"notebook_index", "notebook_read", "notebook_search", "notebook_apply"})
 
 
-class NotebookTool(SimpleTool):
-    """The executor checks this class, not a model/MCP-supplied name or flag."""
-    def __init__(self, binding, name, description, properties, required):
-        self.binding = binding
-        def handler(action, context):
-            try:
-                value = binding.call(name, action.arguments)
-                output = json.dumps(value, ensure_ascii=False)
-                if len(output.encode()) > context.max_output_bytes:
-                    raise NotebookQuotaExceeded("Notebook response exceeds tool budget; request fewer entries")
-                return ToolResult(name, True, output)
-            except NotebookCommitUncertain:
-                return ToolResult(name, False, "Commit result uncertain; retry the same operation_id and arguments or inspect the current revision.",
-                                  "notebook_commit_uncertain")
-            except NotebookConflict:
-                return ToolResult(name, False, "Notebook changed or operation identity conflicts; inspect current revision before a new operation.",
-                                  "notebook_conflict")
-            except NotebookQuotaExceeded as error:
-                return ToolResult(name, False, str(error), "notebook_quota_exceeded")
-            except NotebookBusy as error:
-                return ToolResult(name, False, str(error), "tool_failed")
-            except NotebookError as error:
-                return ToolResult(name, False, str(error), "invalid_argument_value")
-            except OSError:
-                return ToolResult(name, False, "Private notebook storage unavailable; no external operation was performed.", "tool_failed")
-        super().__init__(name, description, {}, handler,
-            input_schema={"type":"object", "properties":properties, "required":list(required), "additionalProperties":False},
-            risk_level="read")
+class NotebookTool(PrivateRuntimeTool):
+    """Model-authored Notebook interface on the common private control boundary."""
+
 
 
 def build_notebook_tools(binding):

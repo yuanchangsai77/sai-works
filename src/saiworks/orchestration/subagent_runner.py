@@ -109,7 +109,7 @@ class SubagentRunner:
         self._active_runtimes: dict[str, SubagentRuntime] = {}
         self._cancelled_sessions: set[str] = set()
 
-    def run_ready(self, requester: StoredSession) -> list[SubagentRunResult]:
+    def run_ready(self, requester: StoredSession, *, budget=None) -> list[SubagentRunResult]:
         snapshot = self.coordinator.snapshot(requester)
         ready_ids = [
             member.session_id
@@ -121,7 +121,7 @@ class SubagentRunner:
         worker_count = min(self.max_workers, len(ready_ids))
         pool = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="saiworks-subagent")
         futures: list[Future[SubagentRunResult]] = [
-            pool.submit(self._run_one, snapshot.cluster_id, session_id)
+            pool.submit(self._run_one, snapshot.cluster_id, session_id, budget)
             for session_id in ready_ids
         ]
         try:
@@ -179,7 +179,7 @@ class SubagentRunner:
                 child.status = "cancelled"
                 self.coordinator.session_store.save(child)
 
-    def _run_one(self, cluster_id: str, session_id: str) -> SubagentRunResult:
+    def _run_one(self, cluster_id: str, session_id: str, budget=None) -> SubagentRunResult:
         runtime: SubagentRuntime | None = None
         with self._active_lock:
             self._cancelled_sessions.discard(session_id)
@@ -252,7 +252,14 @@ class SubagentRunner:
                 required_evidence=member.required_evidence,
                 approval_policy=member.approval_policy,
             )
+            if budget is not None and (budget.finalizing or budget.remaining()<=0):
+                raise RuntimeError('Parent resource budget does not allow new child work')
             runtime = self.runtime_factory(child, grant)
+            if budget is not None:
+                engine=getattr(runtime,'engine',None)
+                if engine is None:raise RuntimeError('Child runtime cannot inherit parent resource ledger')
+                engine.resource_budget=budget.child()
+                engine.resource_category='child'
             with self._active_lock:
                 self._active_runtimes[session_id] = runtime
                 cancelled_before_start = session_id in self._cancelled_sessions

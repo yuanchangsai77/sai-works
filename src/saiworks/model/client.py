@@ -106,42 +106,94 @@ class OpenAICompatibleModelClient:
     def _compress_context_segment(
         self, segment: ContextSegment, limit: int, session: SessionContext | None = None,
     ) -> str:
+        from ..context.reduction import bounded_source, source_identity
         if limit <= 0:
             raise RuntimeError("no room remains for a context summary")
         cache = session.context_segment_summary_cache if session is not None else None
-        cache_key = (segment.label, fingerprint(segment.content))
-        cached = cache.get(cache_key) if cache is not None else None
+        key = source_identity(f'{self.model}@{self.base_url}#{getattr(self,"resolved_model",self.model)}', segment.label, segment.content)
+        if len(segment.content) <= limit:
+            return segment.content
+        knowledge=getattr(getattr(session,'notebook',None),'knowledge',None) if session is not None else None
+        if knowledge is not None:knowledge.archive.add(segment.label,segment.content)
+        cached = cache.get(key) if cache is not None else None
         if cached and len(cached) <= limit:
+            if self.logger:self.logger.record('context.cache_hit', {'category':'segment'})
             return cached
-        input_limit = max(512, min(24_000, self.capability_profile.context_budget_chars // 2))
-        intermediate_limit = min(2_000, max(160, input_limit // 3))
-        content = segment.content
-        requests = 0
-        for _ in range(8):
-            if len(content) <= input_limit:
-                for _attempt in range(2):
-                    content = self._request_context_summary(content, segment.label, limit, session)
-                    requests += 1
-                    if len(content) <= limit:
-                        if cache is not None:
-                            cache[cache_key] = content
-                        if self.logger is not None:
-                            self.logger.record("context.compressed", {
-                                "label": segment.label, "original_chars": len(segment.content),
-                                "summary_chars": len(content), "model_requests": requests,
-                            })
-                        return content
-                raise ContextSummaryTooLongError("model summary exceeded the available context space")
-            parts = [content[index:index + input_limit]
-                     for index in range(0, len(content), input_limit)]
-            summaries = [self._request_context_summary(part, segment.label, intermediate_limit, session)
-                         for part in parts]
-            requests += len(parts)
-            reduced = "\n".join(summaries)
-            if len(reduced) >= len(content):
-                raise RuntimeError("model could not reduce the context")
-            content = reduced
-        raise RuntimeError("model context summary did not converge")
+        if self.logger:self.logger.record('context.cache_miss',{'category':'segment'})
+        if session is not None:
+            if session.compaction_calls >= 1 or session.compaction_active or getattr(self,'_compression_active',False):
+                if self.logger:self.logger.record('context.fallback', {'reason':'request_limit'})
+                return bounded_source(segment.content,limit)
+            session.compaction_calls += 1
+            session.compaction_active = True
+        if getattr(self,'_compression_active',False):return bounded_source(segment.content,limit)
+        self._compression_active=True
+        # A single bounded incremental request, not recursive map/reduce.
+        request_text=bounded_source(segment.content,min(24000,max(512,self.capability_profile.context_budget_chars//2)))
+        budget=getattr(session,'budget',None) if session is not None else None
+        before_requests=budget.rows.get('compression',{}).get('requests',0) if budget is not None else 0
+        attempted=False;degraded=False
+        partial_prefix=('Partial summary of selected source excerpts; original sha256:'+key[-1]+'. Use runtime_history for omitted material.\n') if len(request_text)<len(segment.content) else ''
+        try:
+            target=min(limit-len(partial_prefix),2000)
+            if target<16:raise ContextSummaryTooLongError('No space for explicit partial-summary label')
+            attempted=True
+            summary=self._request_context_summary(request_text,segment.label,target,session)
+            if not isinstance(summary,str) or not summary.strip() or len(summary)>target:
+                raise ContextSummaryTooLongError('Summary exceeds available characters')
+            summary=partial_prefix+summary
+        except Exception as error:
+            degraded=True
+            if self.logger:self.logger.record('context.fallback',{'reason':type(error).__name__})
+            summary=bounded_source(segment.content,limit)
+        finally:
+            self._compression_active=False
+            if session is not None:session.compaction_active=False
+        if cache is not None:
+            cache[key]=summary
+            if len(cache)>128:cache.pop(next(iter(cache)))
+        if self.logger:self.logger.record('context.compressed',{'label':segment.label,
+            'original_chars':len(segment.content),'summary_chars':len(summary),
+            'model_requests':budget.rows.get('compression',{}).get('requests',0)-before_requests if budget is not None else int(attempted),
+            'degraded':degraded})
+        return summary
+
+    def _budgeted_post(self, session, category, url, payload, *, request_id=None):
+        request_id=request_id or uuid4().hex
+        budget = getattr(session,'budget',None) if session is not None else None
+        if category=='main' and getattr(session,'request',None) and session.request.metadata.get('subagent'):
+            category='child'
+        if budget is None:return self._post_json(url,payload,request_id=request_id)
+        payload=dict(payload)
+        max_output=budget.limits.compression_max_output if category=='compression' else int(payload.get('max_tokens',getattr(self,'output_token_limit',budget.limits.main_max_output)))
+        payload['max_tokens']=min(int(payload.get('max_tokens',max_output)),max_output)
+        identity,duration=budget.begin(category,estimated_input=len(json.dumps(payload,ensure_ascii=False).encode()),
+                                       max_output=payload['max_tokens'],
+                                       timeout=self.stream_max_seconds if payload.get('stream') else self.timeout)
+        if self.logger:self.logger.record('budget.dispatch',{'request_id':request_id,'category':category,
+            'max_output_tokens':payload['max_tokens'],'timeout_seconds':duration})
+        previous=getattr(self,'_resource_deadline',None)
+        self._resource_deadline=time.monotonic()+duration
+        response=None
+        try:
+            response=self._post_json(url,payload,request_id=request_id)
+            if isinstance(response.get('model'),str):self.resolved_model=response['model']
+            if category=='compression':
+                usage=response.get('usage') or {}
+                if time.monotonic()>self._resource_deadline:
+                    raise TimeoutError('Compression resource deadline exceeded')
+                if type(usage.get('completion_tokens')) is int and usage['completion_tokens']>payload['max_tokens']:
+                    from ..resources import ResourceExhausted
+                    raise ResourceExhausted('compression','reported_total_generation_allowance')
+                choices=response.get('choices') or []
+                if choices and choices[0].get('finish_reason')=='length':
+                    raise model_types.ModelProtocolError('Compression response ended at generation limit')
+            return response
+        finally:
+            self._resource_deadline=previous
+            recorded=getattr(self,'_last_transport_usage',(None,None))
+            usage=(response or {}).get('usage') if isinstance(response,dict) else recorded[1] if recorded[0]==request_id else None
+            budget.finish(identity,usage)
 
     def _request_context_summary(
         self, content: str, label: str, limit: int, session: SessionContext | None = None,
@@ -149,6 +201,9 @@ class OpenAICompatibleModelClient:
         if session is not None:
             if session.cancellation is not None and session.cancellation.is_set():
                 raise KeyboardInterrupt
+            if session.budget is not None:
+                session.budget.ensure('compression',estimated_input=len(content.encode('utf-8')),
+                                      max_output=min(1024,max(64,limit)))
             if session.before_model_request is not None:
                 session.before_model_request()
         request_id = uuid4().hex
@@ -156,10 +211,11 @@ class OpenAICompatibleModelClient:
             self.logger.record("context.compression_request_started", {
                 "request_id": request_id, "label": label, "input_chars": len(content),
                 "target_chars": limit,
+                "reason": getattr(getattr(self.prompt_builder,'context_packager',None),'last_summary_source','optional'),
             })
         try:
-            response = self._post_json(
-                f"{self.base_url}/v1/chat/completions",
+            response = self._budgeted_post(
+                session, 'compression', f"{self.base_url}/v1/chat/completions",
                 {
                     "model": self.model,
                     "messages": [
@@ -172,6 +228,7 @@ class OpenAICompatibleModelClient:
                         {"role": "user", "content": f"Source: {label}\n\n{content}"},
                     ],
                     "stream": False,
+                    "max_tokens": min(1024, max(64, limit)),
                 },
                 request_id=request_id,
             )
@@ -196,6 +253,10 @@ class OpenAICompatibleModelClient:
         return summary
 
     def respond(self, session: SessionContext) -> ModelReply:
+        session.compaction_calls = 0
+        packager=getattr(self.prompt_builder,'context_packager',None)
+        if packager is not None:
+            packager.summary_policy=('incremental-bounded-v1',self.model,self.base_url,getattr(self,'resolved_model',self.model))
         available_tools = deepcopy(session.available_tools)
         session.request.metadata["model_capability_profile"] = {
             "structured_output_mode": self.capability_profile.structured_output_mode,
@@ -211,6 +272,10 @@ class OpenAICompatibleModelClient:
                 segment, limit, session,
             ),
         )
+        if self.logger and packager is not None:
+            self.logger.record('context.cache_stats',{'category':'working_set',
+                'lookups':getattr(packager,'last_cache_lookups',0),'hits':getattr(packager,'last_cache_hits',0),
+                'incremental_reuses':getattr(packager,'last_incremental_reuses',0)})
         if session.cancellation is not None and session.cancellation.is_set():
             raise KeyboardInterrupt
         # Persist the stable request fields, not their context-packaged
@@ -270,7 +335,7 @@ class OpenAICompatibleModelClient:
                 },
             )
         try:
-            data = self._post_json(url, payload, request_id=request_id)
+            data = self._budgeted_post(session, 'main', url, payload, request_id=request_id)
             if self.logger is not None:
                 self.logger.record("model.response", {**data, "_transport_request_id": request_id})
             reply = self.parser.parse_response(
@@ -308,6 +373,11 @@ class OpenAICompatibleModelClient:
         request_id = request_id or uuid4().hex
         is_stream_request = payload.get("stream") is True
         total_timeout = self.stream_max_seconds if is_stream_request else self.timeout
+        resource_deadline=getattr(self,'_resource_deadline',None)
+        if resource_deadline is not None:
+            remaining=resource_deadline-time.monotonic()
+            if remaining<=0:raise TimeoutError('Task resource deadline reached before transport')
+            total_timeout=min(total_timeout,remaining)
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -317,7 +387,7 @@ class OpenAICompatibleModelClient:
                 "X-Client-Request-ID": request_id,
                 "X-Client-Timeout-Ms": str(round(total_timeout * 1_000)),
                 **(
-                    {"X-Client-Idle-Timeout-Ms": str(round(self.timeout * 1_000))}
+                    {"X-Client-Idle-Timeout-Ms": str(round(min(self.timeout,total_timeout) * 1_000))}
                     if is_stream_request
                     else {}
                 ),
@@ -329,7 +399,7 @@ class OpenAICompatibleModelClient:
         data: dict[str, object] | None = None
         body = ""
         try:
-            with self._open_url(request, timeout=self.timeout) as response:
+            with self._open_url(request, timeout=min(self.timeout,total_timeout)) as response:
                 response_headers = getattr(response, "headers", None)
                 echoed_request_id = (
                     response_headers.get("X-Client-Request-ID")
@@ -478,6 +548,7 @@ class OpenAICompatibleModelClient:
                     )
                 raise model_types.ModelDecisionError(f"Model response was not valid JSON: {body}") from error
 
+        if isinstance(data,dict):self._last_transport_usage=(request_id,deepcopy(data.get('usage')))
         if isinstance(data, dict) and data.get("error"):
             raise model_types.ModelProtocolError(f"Model response reported an error: {data['error']}")
         if not isinstance(data, dict) or "choices" not in data:

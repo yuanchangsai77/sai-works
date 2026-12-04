@@ -56,9 +56,9 @@ class ToolRegistry:
         return True
 
     def internal_notebook_for(self, name):
-        from .notebook import NotebookTool
+        from .private_runtime import PrivateRuntimeTool
         tool = self._tools.get(name)
-        return tool if isinstance(tool, NotebookTool) else None
+        return tool if isinstance(tool, PrivateRuntimeTool) else None
 
     def state_for(self, name: str, default=None):
         with self._state_lock:

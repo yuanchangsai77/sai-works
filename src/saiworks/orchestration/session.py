@@ -37,7 +37,7 @@ class SessionContext:
     visible_observations: frozenset[str] | None = None
     visible_observation_views: list[dict[str, object]] | None = None
     working_set_summary_cache: dict[str, object] = field(default_factory=dict)
-    context_segment_summary_cache: dict[tuple[str, str], str] = field(default_factory=dict)
+    context_segment_summary_cache: dict[tuple[str, ...], str] = field(default_factory=dict)
     tool_results: list[ToolResult] = field(default_factory=list)
     active_instructions: list[InstructionContent] = field(default_factory=list)
     capability_catalog: str | None = None
@@ -53,6 +53,10 @@ class SessionContext:
     cancellation: threading.Event | None = None
     before_model_request: Callable[[], None] | None = None
     notebook: object | None = None
+    budget: object | None = None
+    compaction_calls: int = 0
+    compaction_active: bool = False
+    supervision_context: str = ""
 
 
     def add_model_message(self, message: str, actions: list[ToolAction] | None = None) -> None:

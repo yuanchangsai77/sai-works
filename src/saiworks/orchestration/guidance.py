@@ -36,8 +36,8 @@ GROUPS = (
         "- Do not require a complete directory tree before making a reasonable scoped change.",
     ), frozenset({"file_not_read", "file_changed_since_read", "patch_context_mismatch"})),
     GuidanceGroup(frozenset({"shell_exec"}), (
-        "- shell_exec keeps shell state within the current session, including across resumed runs. Its projected cwd below is authoritative when present.",
-        "- Use shell_exec cwd when you need to start or reset the persistent shell working directory explicitly.",
+        "- Follow shell_exec's advertised state and working-directory semantics; do not assume persistence from its tool name.",
+        "- Pass cwd only when the current tool schema exposes it. For a fresh-shell backend include required cd/export in each command.",
         "- Prefer available structured tools over shell_exec when they can do the job; do not use shell_exec to create or edit files when patch is available.",
     )),
     GuidanceGroup(frozenset({"subagent_spawn", "subagent_resume", "subagent_run_ready", "subagent_status"}), (

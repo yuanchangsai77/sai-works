@@ -46,6 +46,7 @@ class ContextPackager:
 
     def __init__(self, max_chars: int = 120_000) -> None:
         self.max_chars = max(4_000, int(max_chars))
+        self.summary_policy = ('incremental-bounded-v1',)
         self.last_stats = ContextPackageStats(self.max_chars, 0)
         self.last_visibility: frozenset[str] = frozenset()
         self.last_views: list[dict[str, object]] = []
@@ -74,6 +75,10 @@ class ContextPackager:
         working_set_summary_cache: dict[str, object] | None = None,
         workspace_revision: int = 0,
     ) -> list[dict[str, object]]:
+        self.last_cache_lookups=0
+        self.last_cache_hits=0
+        self.last_incremental_reuses=0
+        self.last_summary_source='optional'
         # Keep the current request whole. Optional history and run state use only
         # the capacity left after required system instructions and the request.
         current_cost = self._joined_cost(
@@ -288,12 +293,13 @@ class ContextPackager:
                 return None
             history_keys = tuple(fingerprint(message) for message in source_history)
             observation_keys = tuple(fingerprint(group) for group in source["observations"])
+            self.last_cache_lookups+=1
             cached = summary_cache or {}
             cached_history = cached.get("history_keys")
             cached_observations = cached.get("observation_keys")
             cached_summary = cached.get("summary")
             valid_cache = (
-                cached.get("workspace_revision") == workspace_revision
+                cached.get("policy") == self.summary_policy
                 and isinstance(cached_history, tuple)
                 and isinstance(cached_observations, tuple)
                 and isinstance(cached_summary, str)
@@ -303,14 +309,18 @@ class ContextPackager:
                 if (valid_cache and history_keys == cached_history
                         and observation_keys == cached_observations
                         and len(cached_summary) <= available):
+                    self.last_cache_hits+=1
                     summary = cached_summary
                 else:
+                    self.last_summary_source='full'
                     if (valid_cache and len(cached_history) <= len(history_keys)
                             and len(cached_observations) <= len(observation_keys)
                             and history_keys[:len(cached_history)] == cached_history
                             and observation_keys[:len(cached_observations)] == cached_observations
                             and (len(cached_history) < len(history_keys)
                                  or len(cached_observations) < len(observation_keys))):
+                        self.last_incremental_reuses+=1
+                        self.last_summary_source='incremental'
                         source = {
                             "previous_summary": cached_summary,
                             "new_conversation": source_history[len(cached_history):],
@@ -325,7 +335,7 @@ class ContextPackager:
                 if summary_cache is not None:
                     summary_cache.clear()
                     summary_cache.update({
-                        "workspace_revision": workspace_revision,
+                        "policy": self.summary_policy,
                         "history_keys": history_keys,
                         "observation_keys": observation_keys,
                         "summary": summary,

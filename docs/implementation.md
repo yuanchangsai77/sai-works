@@ -74,3 +74,5 @@ TUI 输入缓冲区独立于执行状态，粘贴只编辑、明确提交后清�
 实现依据：[runtime.py](../src/saiworks/runtime.py)、[desktop.py](../src/saiworks/interaction/desktop.py)、[registry.py](../src/saiworks/tools/registry.py)。
 
 回归入口：[test_runtime_approval_control.py](../tests/test_runtime_approval_control.py)、[test_capability_warehouse.py](../tests/test_capability_warehouse.py)。
+
+2026-12-04专项补充：已接入实验性[资源预算、增量有界压缩、独立任务状态/历史与监督](runtime/resource-budget.md)，新增工具语义已确认。当前只有无费用回归与历史Mock回放，真实30分钟对照未验收，不表示工程得分或六小时可靠性改善。

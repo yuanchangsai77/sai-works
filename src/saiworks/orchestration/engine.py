@@ -156,6 +156,7 @@ class ExecutionEngine:
         self.last_failure_summary: ExecutionSummary | None = None
         self.current_session: SessionContext | None = None
         self.notebook_factory = None
+        self.resource_limits = None
 
     @property
     def current_session(self) -> SessionContext | None:

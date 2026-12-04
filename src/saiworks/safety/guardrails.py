@@ -24,9 +24,9 @@ class Guardrails:
         return decision
 
     def check_notebook(self, action, tool):
-        from ..tools.notebook import NotebookTool
+        from ..tools.private_runtime import PrivateRuntimeTool
         from .policy import DefaultPolicy, PolicyDecision
-        if not isinstance(tool, NotebookTool) or type(self.policy) is not DefaultPolicy:
+        if not isinstance(tool, PrivateRuntimeTool) or type(self.policy) is not DefaultPolicy:
             return self.check(action, tool.definition())
         # Only executor-issued tools may exercise private cognition authority.
         decision = PolicyDecision(True, False, "Runtime-bound task-private notebook", "read")

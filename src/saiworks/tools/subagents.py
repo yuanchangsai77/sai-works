@@ -174,7 +174,8 @@ def _run_tool() -> SimpleTool:
         if error is not None:
             return error("subagent_run_ready")
         try:
-            results = runner.run_ready(parent)
+            budget=context.state.get('resource_budget')
+            results = runner.run_ready(parent, budget=budget) if budget is not None else runner.run_ready(parent)
         except (KeyError, RuntimeError, ValueError) as exc:
             return ToolResult("subagent_run_ready", False, str(exc), "subagent_run_failed")
         snapshot = coordinator.snapshot(parent)

@@ -3,21 +3,27 @@ import hashlib
 import json
 import time
 
+from .resources import ResourceExhausted,resource_operation
 from .notebook import NotebookStore, NotebookError, NotebookQuotaExceeded, notebook_usage
 from .notebook_projection import project_notebook
 from .tools.notebook import NOTEBOOK_NAMES, install_notebook_tools
 
 
 class NotebookRuntime:
-    def __init__(self, root, logger):
+    def __init__(self, root, logger, notebook_enabled=True):
         self.root, self.logger = root, logger
+        self.notebook_enabled=notebook_enabled
 
     def bind(self, request, checkpoint, registry, cancellation=None):
         owner = hashlib.sha256(str(request.metadata.get("session_id") or "task-runtime").encode()).hexdigest()
         task = hashlib.sha256(checkpoint.task_id.encode()).hexdigest()
         book = NotebookStore(self.root,cancellation=cancellation).bind_task(owner_id=owner, task_id=task)
         binding = NotebookBinding(book, self.logger)
-        install_notebook_tools(registry, binding)
+        binding.enabled=self.notebook_enabled
+        if self.notebook_enabled:install_notebook_tools(registry, binding)
+        from .runtime_knowledge import KnowledgeBinding,install_knowledge_tools
+        binding.knowledge=KnowledgeBinding(self.root.parent/'task-runtime',owner,task,checkpoint.objective or request.prompt,self.logger,cancellation)
+        install_knowledge_tools(registry,binding.knowledge)
         return binding
 
 
@@ -58,6 +64,7 @@ class NotebookBinding:
         self.logger.record("notebook.result", {"name":result.name,"success":result.success,
             "error_code":result.error_code,"revision":value.get("revision") if isinstance(value,dict) else None})
 
+    @resource_operation
     def call(self, name, arguments):
         started = time.perf_counter()
         weight = len(arguments.get("operations", [])) if name == "notebook_apply" else 1
@@ -107,6 +114,7 @@ class NotebookBinding:
 
     def project(self, observations=()):
         started = time.perf_counter()
+        if not getattr(self,'enabled',True):return ''
         snapshot = self.book.snapshot()
         view = project_notebook(snapshot, max_pinned_chars=self.book.store.limits.max_pinned_chars)
         view["limits"],view["usage"] = dict(vars(self.book.store.limits)),notebook_usage(snapshot)
@@ -187,7 +195,7 @@ def notebook_history(groups):
         names=[c.get("function",{}).get("name") for c in calls]
         expected={c.get("id") for c in calls}
         returned={m.get("tool_call_id") for m in group[1:] if m.get("role")=="tool"}
-        if names and all(n in NOTEBOOK_NAMES for n in names) and expected==returned:
+        if names and all(n in NOTEBOOK_NAMES or n=='task_state' for n in names) and expected==returned:
             note_only.append(index)
     omit=set(note_only)
     return [group for index,group in enumerate(groups) if index not in omit]

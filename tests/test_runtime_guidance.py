@@ -27,7 +27,7 @@ def test_no_tools_omit_specialized_guidance_but_keep_control_and_security():
     session = session_with()
     assert select_operation_guidance(session) == ()
     system = str(ModelPromptBuilder().build_messages(session)[0]["content"])
-    for absent in ("shell_exec keeps", "If patch returns", "completed subagent result", "Only activate"):
+    for absent in ("Follow shell_exec", "If patch returns", "completed subagent result", "Only activate"):
         assert absent not in system
     for retained in ("SEC-CREDENTIAL-001", "SEC-CLIENT-001", "approval_denied", "progress_required"):
         assert retained in system
@@ -35,10 +35,10 @@ def test_no_tools_omit_specialized_guidance_but_keep_control_and_security():
 
 @pytest.mark.parametrize(("tool", "included", "excluded"), [
     ("search_text", "counts only the returned lines", "If patch returns"),
-    ("patch", "If patch returns file_changed_since_read", "shell_exec keeps"),
-    ("shell_exec", "shell_exec keeps", "completed subagent result"),
+    ("patch", "If patch returns file_changed_since_read", "Follow shell_exec"),
+    ("shell_exec", "Follow shell_exec", "completed subagent result"),
     ("subagent_status", "completed subagent result", "If patch returns"),
-    ("toolbox_open", "Only activate", "shell_exec keeps"),
+    ("toolbox_open", "Only activate", "Follow shell_exec"),
 ])
 def test_guidance_follows_current_tool_visibility(tool, included, excluded):
     text = "\n".join(select_operation_guidance(session_with(tool)))
@@ -99,3 +99,12 @@ def test_runtime_refreshes_guidance_after_activation_and_release(tmp_path):
     assert summary.outcome == "completed"
     assert all(result.success for result in summary.tool_results)
     assert seen == [False, False, True, False]
+
+
+def test_shell_guidance_does_not_invent_persistence_or_cwd_for_remote_adapter():
+    session=session_with('shell_exec')
+    session.available_tools[0].input_schema={'type':'object','properties':{'command':{'type':'string'}}}
+    guidance='\n'.join(select_operation_guidance(session))
+    assert 'keeps shell state' not in guidance
+    assert 'Use shell_exec cwd' not in guidance
+    assert 'only when the current tool schema exposes it' in guidance

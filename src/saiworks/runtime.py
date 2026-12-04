@@ -44,16 +44,16 @@ class Runtime:
             import os
             from .notebook_runtime import NotebookRuntime
             from .tools.registry import ToolRegistry
-            from .tools.notebook import NotebookTool
+            from .tools.private_runtime import PrivateRuntimeTool
             notebook_logger = logger or engine.logger
             engine.notebook_factory = None
             if isinstance(engine.tools, ToolRegistry):
                 for name,tool in list(engine.tools._tools.items()):
-                    if isinstance(tool, NotebookTool):engine.tools.unregister(name)
-            if (notebook_enabled and os.name == "posix" and isinstance(engine.tools, ToolRegistry)
+                    if isinstance(tool, PrivateRuntimeTool):engine.tools.unregister(name)
+            if (os.name == "posix" and isinstance(engine.tools, ToolRegistry)
                     and hasattr(notebook_logger,"base_dir")):
                 root = Path(notebook_logger.base_dir).absolute().parent / "notebooks"
-                engine.notebook_factory = NotebookRuntime(root, notebook_logger).bind
+                engine.notebook_factory = NotebookRuntime(root, notebook_logger, notebook_enabled=notebook_enabled).bind
         self.approval_ttl_seconds = approval_ttl_seconds
         self.sessions = SessionCoordinator(self)
         self.capabilities = RuntimeCapabilities(self)

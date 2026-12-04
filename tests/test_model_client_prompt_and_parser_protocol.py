@@ -726,7 +726,7 @@ def test_optional_summary_cache_respects_smaller_targets_and_run_boundary(monkey
     assert len(client._compress_context_segment(segment, 10, first_run)) == 10
     second_run = SessionContext(UserRequest("review", "/repo"))
     client._compress_context_segment(segment, 50, second_run)
-    assert requests == [50, 10, 50]
+    assert requests == [50, 50]  # Smaller target degrades without a second auxiliary request in one build.
 
 
 def test_context_compression_stops_before_next_request_after_cancellation(monkeypatch):

@@ -520,8 +520,8 @@ def test_working_set_summary_reuses_unchanged_material_and_updates_appended_mate
     assert "CHANGED_SOURCE" in json.dumps(calls[2])
 
     package(changed, revision=1)
-    assert len(calls) == 4
-    assert "previous_summary" not in calls[3]
+    # A workspace revision cannot alter immutable historical message contents.
+    assert len(calls) == 3
 
 
 def test_working_set_summary_recompresses_when_cached_result_no_longer_fits():

@@ -32,6 +32,9 @@ class TurnDecision:
         engine = self.engine
         session = self.session
         state = self.state
+        from .supervision import RuntimeSupervisor
+        prior=session.tool_results[:-len(turn_results)] if turn_results else session.tool_results
+        RuntimeSupervisor(session,engine.logger).after_turn(turn_results,prior,reply.done)
         recovery_required = any(
             result.error_code in {
                 "blocked_by_security_policy", "file_changed_since_read", "file_not_read",

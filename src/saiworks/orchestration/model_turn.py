@@ -7,6 +7,7 @@ import time
 from ..model.types import ModelDecisionError, ModelRetryableError
 from ..model.parser import validate_actions
 from ..types import RuntimeBlocker
+from ..resources import ResourceExhausted
 from .run_state import RunState
 from .session import SessionContext
 
@@ -28,6 +29,33 @@ class ModelTurn:
         self.session = session
         self.state = state
         session.before_model_request = self.before_request
+        from ..resources import BudgetManager,DeadlineCancellation
+        knowledge=getattr(session.notebook,'knowledge',None) if session.notebook is not None else None
+        if getattr(engine,'resource_budget',None) is not None:
+            session.budget=engine.resource_budget.child()
+        if session.budget is None:
+            if knowledge is not None:
+                saved=knowledge.load_budget()
+                if saved:session.checkpoint.runtime_state['_resources_v1']=saved
+            session.budget=BudgetManager(seconds=max(0.,engine.max_run_seconds-(time.monotonic()-state.started_at))
+                if engine.max_run_seconds else 0,limits=getattr(engine,'resource_limits',None),logger=engine.logger,
+                checkpoint=session.checkpoint,total_seconds=engine.max_run_seconds,
+                hard_deadline=getattr(engine,'resource_hard_deadline',False))
+            if knowledge is not None:session.budget._persist=knowledge.save_budget
+        if session.notebook is not None:
+            cancellation=DeadlineCancellation(session.cancellation,session.budget)
+            session.notebook.book.store.cancellation=cancellation
+            session.notebook.budget=session.budget
+            knowledge=getattr(session.notebook,'knowledge',None)
+            if knowledge is not None:
+                knowledge.budget=session.budget
+                knowledge.book.store.cancellation=cancellation
+                knowledge.resource_book.store.cancellation=cancellation
+                knowledge.archive.cancellation=cancellation
+        attach=getattr(engine.tools,'attach_state',None)
+        if callable(attach):attach('resource_budget',session.budget)
+        from .supervision import RuntimeSupervisor
+        self.supervisor=RuntimeSupervisor(session,engine.logger)
 
     def budget_problem(self) -> RuntimeBlocker | None:
         state = self.state
@@ -87,6 +115,9 @@ class ModelTurn:
                         break
                     if not getattr(engine.model, "tracks_model_requests", False):
                         self.before_request()
+                    from .supervision import RuntimeSupervisor
+                    self.supervisor=RuntimeSupervisor(self.session,engine.logger)
+                    self.supervisor.before_request()
                     self.session.available_tools = deepcopy(turn_tools)
                     self.session.model_project_rules = deepcopy(self.session.project_rules)
                     try:
@@ -112,6 +143,11 @@ class ModelTurn:
                     elapsed_problem = self.budget_problem()
                     if elapsed_problem is not None and elapsed_problem.error_code == "run_time_budget_exhausted":
                         budget_problem = elapsed_problem
+                    break
+                except ResourceExhausted as error:
+                    code='run_time_budget_exhausted' if error.reason=='deadline' else 'model_attempt_budget_exhausted' if error.reason=='requests' else 'runtime_error'
+                    budget_problem = RuntimeBlocker(error_code=code,summary=str(error),
+                        source='runtime',retryability='conditional',required_action='resume')
                     break
                 except RunBudgetReached as error:
                     budget_problem = error.blocker
@@ -148,6 +184,9 @@ class ModelTurn:
                                             "Correcting rejected model decision", 0.0)
                 except (ModelRetryableError, TimeoutError) as error:
                     if engine._is_timeout_error(error):
+                        from .supervision import RuntimeSupervisor
+                        self.supervisor=RuntimeSupervisor(self.session,engine.logger)
+                        self.supervisor.timeout()
                         state.consecutive_model_timeouts += 1
                     else:
                         state.consecutive_model_timeouts = 0

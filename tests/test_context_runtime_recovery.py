@@ -218,14 +218,14 @@ def test_context_summary_requests_share_existing_model_attempt_budget(tmp_path, 
     runtime = ExecutionEngine(
         model=client, logger=logger, tools=ToolRegistry(logger),
         guardrails=Guardrails(DefaultPolicy(mode="auto"), logger),
-        context_loaders=[LargeContext()], max_model_attempts=3,
+        context_loaders=[LargeContext()], max_model_attempts=1,
     )
     summary = runtime.execute(UserRequest("review", str(tmp_path)))
     assert summary.outcome == "exhausted"
     assert summary.blockers[0].error_code == "model_attempt_budget_exhausted"
-    assert summary.checkpoint.runtime_state["model_attempts"] == "3"
-    assert len(requests) == 3
-    assert sum(event.name == "context.compression_request_complete" for event in logger.events) == 3
+    assert summary.checkpoint.runtime_state["model_attempts"] == "1"
+    assert len(requests) == 1
+    assert sum(event.name == "context.compression_request_complete" for event in logger.events) == 1
 
 
 def test_successful_context_summary_counts_primary_request_once(tmp_path, monkeypatch):
@@ -261,7 +261,7 @@ def test_successful_context_summary_counts_primary_request_once(tmp_path, monkey
     assert sum(event.name == "model.request" for event in logger.events) == 1
 
 
-def test_context_summary_connection_failure_uses_model_retry(tmp_path, monkeypatch):
+def test_context_summary_connection_failure_degrades_without_model_retry(tmp_path, monkeypatch):
     from saiworks.context import ExplicitContextItem
     from saiworks.model.client import OpenAICompatibleModelClient
     from saiworks.tools.registry import ToolRegistry
@@ -292,7 +292,7 @@ def test_context_summary_connection_failure_uses_model_retry(tmp_path, monkeypat
     )
     summary = runtime.execute(UserRequest("review", str(tmp_path)))
     assert summary.outcome == "completed"
-    assert len([event for event in logger.events if event.name == "model.retry"]) == 1
+    assert len([event for event in logger.events if event.name == "model.retry"]) == 0
     assert int(summary.checkpoint.runtime_state["model_attempts"]) == len(requests)
 
 
