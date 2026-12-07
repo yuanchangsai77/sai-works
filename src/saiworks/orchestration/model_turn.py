@@ -173,6 +173,13 @@ class ModelTurn:
                             code="model_decision_correction_exhausted",
                             details={"last_error_code": rejected.code},
                         ) from error
+                    if rejected.code == 'truncated_model_response':
+                        recover=getattr(engine.model,'recover_truncated_response',None)
+                        if callable(recover) and recover(self.session,rejected) is False and correction_count > 0:
+                            raise ModelDecisionError(
+                                'Model response remains truncated after bounded output recovery.',
+                                code='model_decision_correction_exhausted',
+                                details={'last_error_code':rejected.code}) from error
                     correction_count += 1
                     profile = getattr(engine.model, "capability_profile", None)
                     self.session.model_correction = rejected.correction_messages(

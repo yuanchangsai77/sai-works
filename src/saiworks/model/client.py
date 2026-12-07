@@ -96,6 +96,7 @@ class OpenAICompatibleModelClient:
         self.on_stream_delta = on_stream_delta
         self.on_natural_language_delta = on_natural_language_delta
         self.logger = logger
+        self.recovery_output_limit = 0  # Explicit opt-in; not a second resource budget.
         self.capability_profile = capability_profile or model_types.ModelCapabilityProfile(
             model=model,
             context_budget_chars=context_budget_chars,
@@ -112,6 +113,41 @@ class OpenAICompatibleModelClient:
             enable_token_context(self.prompt_builder.context_packager,self.token_counter,
                                  trigger=token_context_trigger,input_limit=model_input_tokens)
         self._direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _main_output_limit(self, session):
+        budget=getattr(session,'budget',None)
+        default=budget.limits.main_max_output if budget is not None else 16384
+        initial=min(int(getattr(self,'output_token_limit',default)),default)
+        raw=session.checkpoint.runtime_state.get('_output_recovery_v1')
+        try:state=json.loads(raw) if isinstance(raw,str) else {}
+        except (ValueError,TypeError):state={}
+        if not isinstance(state,dict):state={}
+        if (state.get('model')==self.model and state.get('base_url')==self.base_url
+                and state.get('initial')==initial and type(state.get('limit')) is int):
+            ceiling=min(int(self.recovery_output_limit),default)
+            return max(initial,min(state['limit'],ceiling))
+        return initial
+
+    def recover_truncated_response(self, session, error):
+        """None: legacy policy; True: one budgeted increase; False: no further increase."""
+        budget=getattr(session,'budget',None)
+        requested_initial=int(getattr(self,'output_token_limit',budget.limits.main_max_output if budget else 16384))
+        configured=int(self.recovery_output_limit)
+        if configured<=requested_initial:return None
+        initial=min(requested_initial,budget.limits.main_max_output) if budget else requested_initial
+        ceiling=min(configured,budget.limits.main_max_output) if budget else configured
+        used='_output_recovery_v1' in session.checkpoint.runtime_state
+        allowed=not used and ceiling>initial
+        target=min(ceiling,initial*2) if allowed else self._main_output_limit(session)
+        if allowed:
+            session.checkpoint.runtime_state['_output_recovery_v1']=json.dumps({
+                'model':self.model,'base_url':self.base_url,'initial':initial,'limit':target})
+        if self.logger:
+            self.logger.record('model.output_recovery',{'request_id':error.request_id,
+                'action':'increase_output_limit' if allowed else 'limit_exhausted',
+                'reason':'truncated_model_response','previous_limit':initial,
+                'completion_tokens':target,'success':allowed})
+        return allowed
 
     def _compress_context_segment(
         self, segment: ContextSegment, limit: int, session: SessionContext | None = None,
@@ -178,7 +214,8 @@ class OpenAICompatibleModelClient:
             category='child'
         if budget is None:return self._post_json(url,payload,request_id=request_id)
         payload=dict(payload)
-        max_output=budget.limits.compression_max_output if category=='compression' else int(payload.get('max_tokens',getattr(self,'output_token_limit',budget.limits.main_max_output)))
+        max_output=budget.limits.compression_max_output if category=='compression' else min(
+            int(payload.get('max_tokens',self._main_output_limit(session))),budget.limits.main_max_output)
         payload['max_tokens']=min(int(payload.get('max_tokens',max_output)),max_output)
         identity,duration=budget.begin(category,estimated_input=self.token_counter.count(payload),
                                        max_output=payload['max_tokens'],
@@ -319,6 +356,8 @@ class OpenAICompatibleModelClient:
         )
         if tools:
             payload["tools"] = tools
+        if hasattr(self,"output_token_limit") or session.checkpoint.runtime_state.get("_output_recovery_v1"):
+            payload["max_tokens"]=self._main_output_limit(session)
         url = f"{self.base_url}/v1/chat/completions"
         request_id = uuid4().hex
         if session.before_model_request is not None:

@@ -51,6 +51,10 @@ class ModelDecisionError(ModelProtocolError):
             "batch_executed": False,
             "instruction": "The entire decision batch was rejected before dispatch. Correct the decision using the advertised tools and schemas. Do not replay previously completed operations.",
         }
+        if self.code == 'truncated_model_response':
+            feedback['instruction'] += (
+                ' The previous response hit its generation limit. Return a short decision with one small action. '
+                'Split large file writes or computations into bounded steps; do not resend the same oversized batch.')
         calls = self.tool_calls
         identifiers = [item.get("id") for item in calls if isinstance(item, dict)]
         valid = bool(calls) and len(identifiers) == len(calls) and all(

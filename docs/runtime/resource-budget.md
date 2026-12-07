@@ -47,3 +47,9 @@ Token已知时记录输入+输出，推理只作输出子集，缓存同理；�
 context.cache_*/fallback、budget.reserved/dispatch/charged/denied、runtime_state.*和supervisor.*为审计入口，部署仅投影安全数字/枚举。请求准入/派发/响应/失败/未知用量分别可观察；Monitor仍是只读观察者，不能通过解析终端文字控制Agent。不能将任意扩展绕过该入口自行发起的网络模型调用算作已受统一预算保护。
 
 回归入口：[资源与恢复](../../tests/test_runtime_resources.py)、[工作集](../../tests/test_context_working_set.py)、[故障回退](../../tests/test_context_runtime_recovery.py)、[协议](../../tests/test_model_client_prompt_and_parser_protocol.py)、[Notebook](../../tests/test_notebook_runtime.py)。真实模型对照另需费用授权及Docker环境，不以Mock结果声称修复成功。
+
+## 输出截断的有界恢复
+
+模型客户端可显式设置内部 recovery_output_limit，默认关闭。启用后，每个任务最多一次因 truncated_model_response 提高后续主请求输出额度：翻倍但不超过配置上限与 BudgetLimits.main_max_output。当前额度和已用恢复机会写入任务 Checkpoint；相同配置恢复时沿用，不为新一轮或模型客户端重建重置机会。后续请求仍通过同一个 BudgetManager 完整准入和计量，额度变化本身不发起模型请求；摘要额度不随之提高。
+
+运行循环仍由已有决策纠正控制；同一次纠正中额度恢复后的响应若继续截断，使用既有 model_decision_correction_exhausted 结束，不执行任何残缺批次。后续独立轮次首次截断仍允许一次原额度下的短决策纠正，但不刷新提升机会，连续失败仍结束。反馈提示短调用、拆分文件写入与小批次，由模型决定具体动作。无该显式配置的客户端保留原纠正次数；不新增 App/Cloud 字段、工具或错误码。model.output_recovery 仅记录额度、关联请求和是否耗尽，不记录模型正文。实现与回归入口为[模型客户端](../../src/saiworks/model/client.py)、[模型决策纠正](../../src/saiworks/orchestration/model_turn.py)和[决策恢复测试](../../tests/test_model_decision_recovery.py)；新行为须先自动化验收，真实恢复效果尚未验收。

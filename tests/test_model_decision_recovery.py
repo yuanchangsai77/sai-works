@@ -586,3 +586,96 @@ def test_native_parser_uses_advertised_snapshot_and_preserves_original_ids(tmp_p
         assert requests[1]["messages"][-1]["tool_call_id"] == "provider-original"
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize('recovered', [True, False])
+def test_opt_in_output_recovery_is_once_and_never_dispatches_truncated_batch(tmp_path, monkeypatch, recovered):
+    truncated=response(call())
+    truncated['choices'][0]['finish_reason']='length'
+    replies=[truncated,response(content='Completed.')] if recovered else [truncated,truncated,truncated]
+    runtime,requests,effects,logger=harness(tmp_path,monkeypatch,replies)
+    runtime.engine.model.output_token_limit=2048
+    runtime.engine.model.recovery_output_limit=8192
+    try:
+        result=runtime.execute(UserRequest('work',str(tmp_path)))
+        assert result.outcome==('completed' if recovered else 'runtime_error')
+        assert [r['max_tokens'] for r in requests]==[2048,4096]
+        assert not effects
+        assert any(e.name=='model.output_recovery' for e in logger.events)
+        assert 'one small action' in json.dumps(requests[1]['messages'])
+    finally:runtime.close()
+
+
+def test_output_recovery_cannot_bypass_shared_request_budget(tmp_path,monkeypatch):
+    from saiworks.resources import BudgetLimits
+    truncated=response(call());truncated['choices'][0]['finish_reason']='length'
+    runtime,requests,effects,_=harness(tmp_path,monkeypatch,[truncated,response(content='Must not run')])
+    runtime.engine.model.output_token_limit=2048
+    runtime.engine.model.recovery_output_limit=8192
+    runtime.engine.resource_limits=BudgetLimits(max_requests=1)
+    try:
+        result=runtime.execute(UserRequest('work',str(tmp_path)))
+        assert result.outcome!='completed'
+        assert len(requests)==1
+        assert not effects
+    finally:runtime.close()
+
+
+def test_output_recovery_checkpoint_is_task_scoped_and_respects_main_cap():
+    from saiworks.orchestration.session import SessionContext
+    from saiworks.resources import BudgetManager,BudgetLimits
+    session=SessionContext(UserRequest('task','/tmp'))
+    session.budget=BudgetManager(limits=BudgetLimits(main_max_output=3000))
+    error=ModelDecisionError('truncated',code='truncated_model_response')
+    client=OpenAICompatibleModelClient('http://mock','mock')
+    client.output_token_limit=2048;client.recovery_output_limit=8192
+    assert client.recover_truncated_response(session,error) is True
+    assert client._main_output_limit(session)==3000
+    restored=SessionContext(UserRequest('restored','/tmp'))
+    restored.checkpoint=deepcopy(session.checkpoint);restored.budget=session.budget
+    other=OpenAICompatibleModelClient('http://mock','mock')
+    other.output_token_limit=2048;other.recovery_output_limit=8192
+    assert other._main_output_limit(restored)==3000
+    assert other.recover_truncated_response(restored,error) is False
+    fresh=SessionContext(UserRequest('different','/tmp'))
+    assert other._main_output_limit(fresh)==2048
+    assert other.recover_truncated_response(fresh,error) is True
+
+
+def test_output_recovery_does_not_raise_compression_cap_or_extend_deadline(monkeypatch):
+    from saiworks.orchestration.session import SessionContext
+    from saiworks.resources import BudgetManager,BudgetLimits,ResourceExhausted
+    now=[0.0];session=SessionContext(UserRequest('task','/tmp'))
+    session.budget=BudgetManager(seconds=100,clock=lambda:now[0],
+        limits=BudgetLimits(main_max_output=4096,compression_max_output=128))
+    client=OpenAICompatibleModelClient('http://mock','mock')
+    client.output_token_limit=2048;client.recovery_output_limit=8192
+    assert client.recover_truncated_response(session,ModelDecisionError('length')) is True
+    calls=[]
+    def post(url,payload,**kwargs):
+        calls.append(payload)
+        return {'choices':[{'finish_reason':'stop','message':{'content':'summary'}}],
+                'usage':{'prompt_tokens':5,'completion_tokens':2}}
+    monkeypatch.setattr(client,'_post_json',post)
+    client._budgeted_post(session,'compression','http://mock',{'messages':[],'max_tokens':1024})
+    assert calls[0]['max_tokens']==128
+    client._budgeted_post(session,'main','http://mock',{'messages':[],'max_tokens':99999})
+    assert calls[1]['max_tokens']==4096
+    now[0]=101
+    with pytest.raises(ResourceExhausted):
+        client._budgeted_post(session,'main','http://mock',{'messages':[]})
+    assert len(calls)==2
+
+
+def test_later_independent_truncation_can_split_without_another_increase(tmp_path,monkeypatch):
+    truncated=response(call());truncated['choices'][0]['finish_reason']='length'
+    runtime,requests,effects,_=harness(tmp_path,monkeypatch,[
+        truncated,response(call()),truncated,response(content='Completed.')])
+    runtime.engine.model.output_token_limit=2048
+    runtime.engine.model.recovery_output_limit=8192
+    try:
+        result=runtime.execute(UserRequest('work',str(tmp_path)))
+        assert result.outcome=='completed'
+        assert [r['max_tokens'] for r in requests]==[2048,4096,4096,4096]
+        assert effects==['ok']
+    finally:runtime.close()
