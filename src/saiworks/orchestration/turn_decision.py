@@ -57,6 +57,18 @@ class TurnDecision:
                     },
                 ))
                 return None
+            can_review = state.turn_count < engine.max_turns and (
+                not engine.max_model_attempts or state.model_attempts < engine.max_model_attempts
+            )
+            review = engine.completion_policy.completion_review(session) if can_review else ''
+            if review:
+                engine.logger.record('completion.review_requested', {
+                    'reason': 'external_changes_before_handoff', 'threshold': 1,
+                })
+                self._feedback(ToolResult(
+                    name='completion_gate', success=True, output=review,
+                ))
+                return None
             if state.invalid_completion_count:
                 self._feedback(ToolResult(
                     name="completion_gate",

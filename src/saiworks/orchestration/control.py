@@ -76,6 +76,38 @@ class RunBudgetPolicy:
 
 
 class CompletionPolicy:
+    review_before_completion = False
+
+    def completion_review(self, session: SessionContext) -> str:
+        """One optional handoff review; never a semantic verification claim."""
+        if not self.review_before_completion:
+            return ""
+        key = '_completion_review_v1'
+        if session.checkpoint.runtime_state.get(key):
+            return ""
+        changed = any(
+            result.success and {'workspace_change', 'artifact'}.intersection(
+                result.metadata.get('evidence', []))
+            for result in session.tool_results
+        )
+        if not changed:
+            return ""
+        budget = session.budget
+        if budget is not None:
+            used = sum(row['requests'] for name, row in budget.rows.items() if name != 'memory')
+            tokens = sum(row['tokens'] for row in budget.rows.values())
+            if budget.finalizing or used >= budget.limits.max_requests or tokens >= budget.limits.max_tokens:
+                return ""
+        session.checkpoint.runtime_state[key] = 'issued'
+        return (
+            'Before handing off, review the CURRENT deliverables and known validation results. '
+            'Reconcile your final claims with the actual saved files; earlier results may be stale after changes. '
+            'A successful shell exit or passing reference example does not prove the final solution meets its requirements. '
+            'Address any known failed acceptance checks, or explicitly disclose them and unverified work as partial completion. '
+            'Choose a focused check or repair only if useful within the remaining budget; do not repeat all reading or force notebook use. '
+            'This is a one-time review, not evidence of success.'
+        )
+
     invalid_placeholders = frozenset(
         {"dictionary", "dict", "object", "array", "string", "null", "undefined", "none"}
     )

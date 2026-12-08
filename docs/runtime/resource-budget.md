@@ -53,3 +53,9 @@ context.cache_*/fallback、budget.reserved/dispatch/charged/denied、runtime_sta
 模型客户端可显式设置内部 recovery_output_limit，默认关闭。启用后，每个任务最多一次因 truncated_model_response 提高后续主请求输出额度：翻倍但不超过配置上限与 BudgetLimits.main_max_output。当前额度和已用恢复机会写入任务 Checkpoint；相同配置恢复时沿用，不为新一轮或模型客户端重建重置机会。后续请求仍通过同一个 BudgetManager 完整准入和计量，额度变化本身不发起模型请求；摘要额度不随之提高。
 
 运行循环仍由已有决策纠正控制；同一次纠正中额度恢复后的响应若继续截断，使用既有 model_decision_correction_exhausted 结束，不执行任何残缺批次。后续独立轮次首次截断仍允许一次原额度下的短决策纠正，但不刷新提升机会，连续失败仍结束。反馈提示短调用、拆分文件写入与小批次，由模型决定具体动作。无该显式配置的客户端保留原纠正次数；不新增 App/Cloud 字段、工具或错误码。model.output_recovery 仅记录额度、关联请求和是否耗尽，不记录模型正文。实现与回归入口为[模型客户端](../../src/saiworks/model/client.py)、[模型决策纠正](../../src/saiworks/orchestration/model_turn.py)和[决策恢复测试](../../tests/test_model_decision_recovery.py)；新行为须先自动化验收，真实恢复效果尚未验收。
+
+## 可选的有界完成复核
+
+工程接入可显式启用 CompletionPolicy.review_before_completion，默认关闭，不改变既有调用接口。存在外部写入/产物证据时，首次有效完成声明会收到一次既有 completion_gate 反馈，提醒核对当前产物与报告、已知验证失败及未验证项；模型自主决定修复、验证或诚实部分交付。不增加记忆工具使用要求，不替模型解释工程数值，不把复核当作验证通过。
+
+复核机会保存在任务 Checkpoint，恢复后不重置；进入预算收尾窗口或没有剩余请求时跳过，仍受原主循环次数、任务截止和统一账本限制。复核不是额外模型通道，也不创建无限完成纠正循环。原有权限与显式完成证据检查优先，不能用复核绕过。实现见[完成策略](../../src/saiworks/orchestration/control.py)、[回合决策](../../src/saiworks/orchestration/turn_decision.py)，回归见[完成复核测试](../../tests/test_completion_review.py)。真实工程效果尚待验收。
