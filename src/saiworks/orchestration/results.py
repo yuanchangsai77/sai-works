@@ -32,5 +32,17 @@ class ResultRecorder:
         if synthetic:
             record_synthetic_tool_result(self.logger, result)
         self.session.add_tool_result(result)
+        if result.metadata.get('execution_risk') == 'test' or result.metadata.get('invalidates_workspace_state'):
+            from .verification import KEY, load
+            if KEY in self.session.checkpoint.runtime_state:
+                snapshot = load(self.session.checkpoint)
+                self.logger.record('verification.updated', {
+                    'revision': self.session.checkpoint.workspace_revision,
+                    'checks': len(snapshot['checks']),
+                    'failed_checks': sum(row['status'] == 'failed' for row in snapshot['checks'].values()),
+                    'stale_checks': sum(row['status'] == 'execution_passed' and row['revision'] != self.session.checkpoint.workspace_revision
+                                        for row in snapshot['checks'].values()),
+                    'overflow': snapshot['overflow'],
+                })
         if refresh_workspace:
             self.refresh_workspace(self.session)

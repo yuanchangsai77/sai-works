@@ -106,3 +106,11 @@
 实现依据：[control.py](../../src/saiworks/orchestration/control.py)、[tasks.py](../../src/saiworks/sessions/tasks.py)。
 
 回归入口：[test_execution_recovery.py](../../tests/test_execution_recovery.py)。
+
+## 按检查身份保留的验证记录
+
+测试工具的执行结果独立记录到既有 Checkpoint.runtime_state，不修改对外检查点字段或建立新数据库。同一命令、工具和执行目录构成检查身份；不同检查成功不清除先前失败。同一检查重新执行成功可替换该检查当前失败，历史观察仍保留。成功记录绑定工作区版本，版本变化后标为过期；失败保留到同一检查的有效复验。第一版使用全局工作区版本，因此无关Shell也可能保守地使成功验证过期，不宣称依赖级精准失效。
+
+只有工具注册表确认的 test 风险结果进入此记录，普通Shell、Notebook和模型自述不计为验证。命令身份使用哈希，提示不复制命令或输出；每任务最多64个检查，满额明确提示，不能静默删除失败。记录按任务恢复并在必需Checkpoint上下文独立投影，历史摘要不覆盖它。退出成功仅表明所选择命令成功，不能证明测试程序、覆盖面或工程结论正确。暂不改变完成阻塞语义，允许诚实部分交付。
+
+实现见[验证记录](../../src/saiworks/orchestration/verification.py)、[会话结果投影](../../src/saiworks/orchestration/session.py)、[模型检查点](../../src/saiworks/model/prompt.py)，回归见[验证生命周期测试](../../tests/test_verification_ledger.py)。真实模型修复能力仍需另行验收。

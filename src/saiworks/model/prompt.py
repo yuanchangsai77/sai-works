@@ -416,9 +416,11 @@ class ModelPromptBuilder:
         ]
         if valid_evidence:
             lines.append(f"- current_evidence: {', '.join(dict.fromkeys(valid_evidence))}")
+        from ..orchestration.verification import projection as verification_projection
+        lines.extend(verification_projection(checkpoint))
         if isinstance(runtime_state, dict):
             for key, value in sorted(runtime_state.items()):
-                if key in {'_resources_v1','_supervisor_v1'}:continue  # Independently projected, never show truncated JSON as authoritative state.
+                if key in {'_resources_v1','_supervisor_v1','_verification_v1'}:continue  # Independently projected, never show truncated JSON as authoritative state.
                 lines.append(f"- runtime.{key}: {self._trim(str(value), 200)}")
         for blocker in blockers[-5:]:
             lines.append(

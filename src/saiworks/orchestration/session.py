@@ -88,6 +88,8 @@ class SessionContext:
             return  # Private cognition is not workspace evidence or task progress.
         artifact_refs = self._record_artifacts(result)
         self._record_evidence(result, artifact_refs)
+        from .verification import record as record_verification
+        record_verification(self.checkpoint, result)
         if result.success:
             self.checkpoint.completed_actions.append(result.name)
             self.checkpoint.completed_actions = self.checkpoint.completed_actions[-50:]

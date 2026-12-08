@@ -80,3 +80,5 @@ TUI 输入缓冲区独立于执行状态，粘贴只编辑、明确提交后清�
 模型客户端支持显式启用的任务级一次输出截断恢复，后续请求仍共享资源账本，重复截断明确结束；普通客户端默认关闭。机制见[资源预算](runtime/resource-budget.md#输出截断的有界恢复)，实现见[模型客户端](../src/saiworks/model/client.py)与[决策纠正](../src/saiworks/orchestration/model_turn.py)，回归见[决策恢复](../tests/test_model_decision_recovery.py)。真实工程任务的恢复效果尚未验收。
 
 工程收尾补充：可选一次完成复核已接入回合裁决，模型仍自主验证或披露部分完成；默认关闭，不构成工程验收。机制与源码见[资源与完成复核](runtime/resource-budget.md#可选的有界完成复核)，回归见[完成复核测试](../tests/test_completion_review.py)。真实模型收益尚待验证。
+
+验证生命周期补充：测试执行按命令身份在私有检查点保留，失败不会被另一检查成功清除，成功记录与工作区版本绑定并在过期后明确投影。实现和边界见[验证记录](runtime/evidence-recovery.md#按检查身份保留的验证记录)，回归见[验证生命周期测试](../tests/test_verification_ledger.py)；不等于工程语义验证或真实模型修复验收。
