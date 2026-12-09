@@ -624,7 +624,8 @@ class ExecutionEngine:
             if session is not None
             else []
         )
-        return self.completion_policy.completion_problem(message, session, unresolved)
+        return self.completion_policy.completion_problem(
+            message, session, self._completion_blocking_results(unresolved))
 
     def _required_evidence(self, request: UserRequest, request_intent) -> list[str]:
         return self.completion_policy.required_evidence(request, request_intent)
@@ -722,10 +723,7 @@ class ExecutionEngine:
                 continue
             if result.error_code in advisory_error_codes:
                 continue
-            verifier = getattr(self, 'result_recovery_verifier', None)
-            if result.error_code == 'tool_failed' and callable(verifier) and verifier(result):
-                continue  # A trusted execution backend verified this operation's postcondition.
-            if result.name in later_successes:
+            if result.name in later_successes and not result.metadata.get("_execution_uncertain"):
                 continue
             unresolved.append(result)
         return list(reversed(unresolved))
@@ -767,7 +765,15 @@ class ExecutionEngine:
             return value
         return f"{value[: limit - 3]}..."
 
+    def _completion_blocking_results(self, results: list[ToolResult]) -> list[ToolResult]:
+        policy = getattr(self, "completion_policy", None)
+        if not getattr(policy, "allow_completion_after_tool_failure", False):
+            return results
+        return [result for result in results
+                if result.error_code != "tool_failed" or result.metadata.get("_execution_uncertain")]
+
     def _terminal_outcome(self, results: list[ToolResult]) -> str:
+        results = self._completion_blocking_results(results)
         if not any(not result.success for result in results):
             return "completed"
         return self._blocked_outcome(results, default="stalled")

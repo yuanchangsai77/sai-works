@@ -77,6 +77,7 @@ class RunBudgetPolicy:
 
 class CompletionPolicy:
     review_before_completion = False
+    allow_completion_after_tool_failure = False
 
     def completion_review(self, session: SessionContext) -> str:
         """One optional handoff review; never a semantic verification claim."""

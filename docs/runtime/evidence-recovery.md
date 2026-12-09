@@ -115,10 +115,12 @@
 
 实现见[验证记录](../../src/saiworks/orchestration/verification.py)、[会话结果投影](../../src/saiworks/orchestration/session.py)、[模型检查点](../../src/saiworks/model/prompt.py)，回归见[验证生命周期测试](../../tests/test_verification_ledger.py)。真实模型修复能力仍需另行验收。
 
-## 执行后端验证的替代恢复
+## 模型决定普通错误后的收尾
 
-执行后端可绑定内部result_recovery_verifier，只对tool_failed提供已观测后置条件回执；不增加模型参数、App/Cloud字段或修改PLE帧。默认未绑定，原有恢复行为保留。后端必须按任务隔离、关联具体失败身份、验证当前目标并在后续外部操作后撤销证明，不能将任意测试成功解释为恢复。权限、审批和安全错误不能被该回调豁免，原失败记录不删除。
+执行策略可显式启用 `allow_completion_after_tool_failure`，默认关闭以保持现有调用方行为。启用后，普通 `tool_failed` 作为操作观察保留在历史、验证记录和恢复上下文中，但不单独将有效的最终答复重新聚合为 stalled。模型决定换工具、修正、继续或诚实部分交付；Runtime 不解析具体命令、不证明错误已恢复，也不自动重试。completed 仅代表运行完成，不代表任务验收通过；调用方必须独立保留产物检查和失败记录。
 
-PLE首个适配只处理字面cd及zip -j命令因缺少zip可执行文件返回127的情况：后续测试执行成功后，官方Relay运行受控只读检查，确认目标ZIP及全部请求成员与当前文件逐字节相同、无重复/越界/符号链接；不执行模型验证源码。每任务最多8次检查、4个目标、每检查最多10秒并继承任务剩余时间。证明仅在当前Worker内有效，重启不假定此前证明仍新鲜。它只证明压缩包目标已满足，不能证明其他计算或所有跨工具恢复正确。
+执行适配器必须将超时、通信异常及无效回执标为内部 `_execution_uncertain`；这类结果不受普通失败收尾选项豁免，也不能因同名工具另一次成功就被当成已恢复。它表示结果未知，不表示远端已停止或仍在运行。不新增对外错误码或工具参数。
 
-实现见[错误聚合](../../src/saiworks/orchestration/engine.py)，回归见[后端恢复边界测试](../../tests/test_backend_recovery.py)。公开任务曾在产物通过后因旧Shell错误返回stalled；修复效果先免费验收，真实运行仍待验证。
+该选项不豁免其他错误码、权限、安全、取消、运行预算或明确完成证据要求。完成证据检查使用同样的阻塞分类，不能利用普通失败跳过缺失证据检查。默认行为不变，App/Cloud协议和PLE帧不变。此前特定ZIP后置条件回调已移除，避免将领域命令识别变成通用运行规则。
+
+实现见[完成策略](../../src/saiworks/orchestration/control.py)、[终态聚合](../../src/saiworks/orchestration/engine.py)，回归见[普通错误收尾边界](../../tests/test_backend_recovery.py)。真实模型效果待验收。
