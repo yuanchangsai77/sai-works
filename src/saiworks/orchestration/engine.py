@@ -722,6 +722,9 @@ class ExecutionEngine:
                 continue
             if result.error_code in advisory_error_codes:
                 continue
+            verifier = getattr(self, 'result_recovery_verifier', None)
+            if result.error_code == 'tool_failed' and callable(verifier) and verifier(result):
+                continue  # A trusted execution backend verified this operation's postcondition.
             if result.name in later_successes:
                 continue
             unresolved.append(result)
